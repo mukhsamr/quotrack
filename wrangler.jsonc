@@ -1,0 +1,11 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "quotrack",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": ".svelte-kit/cloudflare", "binding": "ASSETS" },
+  "durable_objects": { "bindings": [{ "name": "TRACKER", "class_name": "Tracker" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tracker"] }],
+  "vars": { "CODEX_PING_MODEL": "gpt-5.5", "CODEX_LOOPBACK_LOGIN": "true" }
+}

@@ -1,0 +1,322 @@
+import type { Dashboard, Snapshot } from '../quota';
+import {
+  CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens,
+  type Tokens
+} from './codex';
+
+const minute = 60_000;
+const fallback = 15 * minute;
+type State = Omit<Dashboard, 'connected'> & {
+  testPing?: boolean;
+  oauth?: Awaited<ReturnType<typeof browserAuthorization>>;
+  sealed?: { iv: number[]; data: ArrayBuffer };
+  target: number | null;
+  lastAttempt: number | null;
+
+};
+
+const initial = (): State => ({
+  snapshot: null, bank: null, enabled: false, nextPing: null, target: null,
+  lastPing: null, lastAttempt: null, notice: null
+});
+
+function message(error: unknown) {
+  return error instanceof CodexError ? error.message : 'Operasi Codex gagal. Periksa koneksi dan coba lagi.';
+}
+
+export class Tracker {
+  private operations = Promise.resolve();
+
+  constructor(private ctx: DurableObjectState, private env: Env) {}
+
+  private serialize<T>(operation: () => Promise<T>) {
+    const next = this.operations.then(operation);
+    this.operations = next.then(() => {}, () => {});
+    return next;
+  }
+
+  private async load(): Promise<State> {
+    return await this.ctx.storage.get<State>('account') ?? initial();
+  }
+
+  private async save(state: State) {
+    await this.ctx.storage.put('account', state);
+  }
+
+  private key() {
+    const key = Uint8Array.from(atob(this.env.TOKEN_KEY), (char) => char.charCodeAt(0));
+    if (key.byteLength !== 32) throw new Error('TOKEN_KEY must contain 32 bytes.');
+    return crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+  }
+
+  private async setTokens(state: State, tokens: Tokens) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv }, await this.key(), new TextEncoder().encode(JSON.stringify(tokens))
+    );
+    state.sealed = { iv: Array.from(iv), data };
+    await this.save(state);
+  }
+
+  private async tokens(state: State) {
+    if (!state.sealed) throw new Error('No connected account.');
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(state.sealed.iv) }, await this.key(), state.sealed.data
+    );
+    return JSON.parse(new TextDecoder().decode(plain)) as Tokens;
+  }
+
+  private async authenticated<T>(state: State, operation: (tokens: Tokens) => Promise<T>): Promise<T> {
+    let tokens = await this.tokens(state);
+    const refresh = async () => {
+      try {
+        tokens = await refreshTokens(tokens);
+        await this.setTokens(state, tokens);
+      } catch (error) {
+        if (error instanceof CodexError && [400, 401, 403].includes(error.status)) {
+          state.enabled = false;
+          throw new Error('Sesi Codex berakhir. Putuskan sambungan dan masuk kembali.');
+        }
+        throw error;
+      }
+    };
+    let refreshed = false;
+    if (tokens.expires_at <= Date.now() + minute) {
+      await refresh();
+      refreshed = true;
+    }
+    try {
+      return await operation(tokens);
+    } catch (error) {
+      if (refreshed || !(error instanceof CodexError) || error.status !== 401) throw error;
+      await refresh();
+      return operation(tokens);
+    }
+  }
+
+  private async readUsage(state: State): Promise<Snapshot> {
+    return this.authenticated(state, async (tokens) => {
+      const [usage, bank] = await Promise.all([
+        codexRequest('/wham/usage', tokens),
+        codexRequest('/wham/rate-limit-reset-credits', tokens).catch(() => null)
+      ]);
+      const bankData = bank?.ok ? await bank.json<NonNullable<Parameters<typeof normalizeUsage>[1]>>().catch(() => null) : null;
+      if (bankData) state.bank = normalizeUsage({}, bankData).bank;
+      if (!usage.ok) {
+        const mediaType = usage.headers.get('content-type') ?? '';
+        const html = usage.status === 403 && mediaType.includes('text/html')
+          ? await usage.text().catch(() => '') : '';
+        const challenged = usage.headers.get('cf-mitigated') === 'challenge' ||
+          /\/cdn-cgi\/challenge-platform\/|cf-chl-|<title>Just a moment/i.test(html.slice(0, 16_384));
+        const details = mediaType.includes('application/json')
+          ? await usage.json<{ error?: { code?: string } }>().catch(() => null) : null;
+        const reason = details?.error?.code;
+        const operation = challenged ? 'Akses kuota melalui pemeriksaan Cloudflare ChatGPT'
+          : reason === 'no_matching_rule' ? 'Otorisasi endpoint kuota Codex'
+          : mediaType.includes('text/html') ? 'Pembacaan kuota Codex (server mengembalikan halaman HTML)'
+          : 'Pembacaan kuota Codex';
+        const failure = new CodexError(usage.status, operation);
+        if (bank && !bank.ok) failure.message += ` Bank reset gagal (HTTP ${bank.status}).`;
+        throw failure;
+      }
+      const data = await usage.json<Parameters<typeof normalizeUsage>[0]>();
+      const snapshot = normalizeUsage(data, bankData);
+      state.bank = bankData ? snapshot.bank : state.bank ?? snapshot.bank;
+      return snapshot;
+    });
+  }
+
+  private async schedule(state: State) {
+    if (state.enabled && state.testPing) {
+      await this.ctx.storage.setAlarm(Date.now() + 3000);
+      await this.save(state);
+      return;
+    }
+    delete state.testPing;
+    if (!state.enabled || !state.sealed) {
+      state.target = state.nextPing = null;
+      await this.ctx.storage.deleteAlarm();
+    } else {
+      const reset = state.snapshot?.session?.resetAt;
+      if (reset && reset > (state.lastAttempt ?? 0) && (reset > Date.now() || state.target === reset)) {
+        state.target = reset;
+        state.nextPing = Math.max(Date.now() + 1000, reset + 5000);
+      } else {
+        state.target = null;
+        state.nextPing = Date.now() + fallback;
+      }
+      await this.ctx.storage.setAlarm(state.nextPing);
+    }
+    await this.save(state);
+  }
+
+  private view(state: State): Dashboard {
+    const { enabled, lastPing, nextPing, notice, snapshot } = state;
+    return {
+      connected: !!state.sealed, enabled, lastPing, nextPing, notice, snapshot, bank: state.bank ?? snapshot?.bank ?? null
+    };
+  }
+
+  fetch(request: Request) {
+    return this.serialize(async () => {
+      const state = await this.load();
+      if (request.method === 'GET') return Response.json(this.view(state));
+      const { action, id, state: callbackState, code, redirectUri, clientId } = await request.json<{
+        action: string; id?: string; state?: string; code?: string | null; redirectUri?: string; clientId?: string;
+      }>();
+      let failure: string | null = null;
+      try {
+        switch (action) {
+          case 'oauth-start': {
+            if (state.sealed || !redirectUri) return new Response(null, { status: 409 });
+            await this.key();
+            const oauth = await browserAuthorization(redirectUri, clientId);
+            state.oauth = oauth;
+            state.notice = null;
+            await this.save(state);
+            return Response.json({ url: oauth.url, state: oauth.state });
+          }
+          case 'oauth-complete': {
+            const grant = state.oauth;
+            if (state.sealed || !grant || grant.state !== callbackState || grant.expiresAt <= Date.now()) {
+              return new Response(null, { status: 400 });
+            }
+            delete state.oauth;
+            await this.save(state);
+            if (!code) {
+              failure = 'Login Codex dibatalkan atau ditolak. Silakan coba lagi.';
+              break;
+            }
+            await this.setTokens(state, await exchangeBrowserCode(grant, code));
+            state.snapshot = await this.readUsage(state);
+            break;
+          }
+          case 'disconnect':
+            await this.ctx.storage.deleteAlarm();
+            await this.ctx.storage.deleteAll();
+            return Response.json(this.view(initial()));
+          case 'refresh':
+            if (state.sealed) state.snapshot = await this.readUsage(state);
+            break;
+          case 'enable':
+            if (!state.sealed) break;
+            state.snapshot = await this.readUsage(state);
+            state.enabled = true;
+            break;
+          case 'test-ping':
+            if (!state.enabled || !state.sealed || state.testPing) break;
+            state.testPing = true;
+            failure = 'Uji auto-ping dijadwalkan.';
+            break;
+          case 'disable':
+            state.enabled = false;
+            break;
+          case 'redeem': {
+            if (!state.sealed || !id || !/^[a-f0-9-]{36}$/i.test(id)) break;
+            if (await this.ctx.storage.get('redeem:' + id)) break;
+            state.snapshot = await this.readUsage(state);
+            if (!(Number(state.snapshot.bank.balance) > 0)) {
+              failure = 'Codex tidak melaporkan kredit reset yang tersedia.';
+              break;
+            }
+            await this.ctx.storage.put('redeem:' + id, true);
+            await this.save(state);
+            const result = await this.authenticated(state, async (currentTokens) => {
+              const response = await codexRequest('/wham/rate-limit-reset-credits/consume', currentTokens, {
+                redeem_request_id: id
+              });
+              if (!response.ok) throw new CodexError(response.status, 'Penukaran kredit');
+              return response.json<{ code?: string; windows_reset?: number }>();
+            });
+            if (result.code !== 'reset' && !(Number(result.windows_reset) > 0)) {
+              failure = 'Codex tidak mengonfirmasi reset kuota.';
+            } else {
+              failure = 'Codex mengonfirmasi penggunaan satu kredit reset.';
+              state.snapshot = null;
+            }
+            try {
+              state.snapshot = await this.readUsage(state);
+            } catch (error) {
+              failure = [failure, message(error)].filter(Boolean).join(' ');
+            }
+            break;
+          }
+          default:
+            return new Response(null, { status: 400 });
+        }
+      } catch (error) {
+        failure = !state.enabled && error instanceof Error && error.message.startsWith('Sesi Codex')
+          ? error.message : message(error);
+      }
+      state.notice = failure;
+      await this.schedule(state);
+      return Response.json(this.view(state));
+    });
+  }
+
+  alarm() {
+    return this.serialize(async () => {
+      const state = await this.load();
+      if (!state.enabled || !state.sealed) return;
+      if (state.testPing) {
+        delete state.testPing;
+        await this.save(state);
+        try {
+          const quota = await this.readUsage(state);
+          state.snapshot = quota;
+          if (quota.blocked || quota.allowed === false || !quota.session || quota.session.used >= 100 ||
+              (quota.weekly?.used ?? 0) >= 100) {
+            state.notice = 'Uji auto-ping dilewati karena kuota belum tersedia.';
+          } else {
+            await this.authenticated(state, (tokens) => pingCodex(tokens, this.env.CODEX_PING_MODEL));
+            state.notice = 'Uji auto-ping selesai.';
+            await this.save(state);
+          }
+        } catch (error) {
+          state.notice = message(error);
+        }
+        await this.schedule(state);
+        return;
+      }
+      const target = state.target;
+      try {
+        state.snapshot = await this.readUsage(state);
+        state.notice = null;
+        if (target && Date.now() >= target && target > (state.lastAttempt ?? 0)) {
+          const current = state.snapshot;
+          const alreadyStarted = (current.session?.resetAt ?? 0) > target;
+          const allowed = !current.blocked && current.allowed !== false && (current.weekly?.used ?? 0) < 100 &&
+            (current.session?.used ?? 0) < 100;
+          if (alreadyStarted || allowed) {
+            state.lastAttempt = target;
+            state.lastPing = { time: Date.now(), message: alreadyStarted ? 'Sesi baru sudah aktif.' : 'Permintaan dikirim ke Codex.' };
+            await this.save(state);
+            if (!alreadyStarted) {
+              await this.authenticated(state, (tokens) => pingCodex(tokens, this.env.CODEX_PING_MODEL));
+              state.lastPing = { time: Date.now(), message: 'Auto-ping selesai.' };
+              await this.save(state);
+              state.snapshot = await this.readUsage(state);
+            }
+          } else {
+            state.lastPing = { time: Date.now(), message: 'Ditunda karena kuota belum tersedia.' };
+            state.nextPing = Date.now() + fallback;
+            await this.ctx.storage.setAlarm(state.nextPing);
+            await this.save(state);
+            return;
+          }
+        }
+      } catch (error) {
+        state.notice = error instanceof Error && error.message.startsWith('Sesi Codex') ? error.message : message(error);
+        if (target && state.lastAttempt === target && state.lastPing?.message === 'Permintaan dikirim ke Codex.') {
+          state.lastPing = { time: Date.now(), message: state.notice };
+        } else if (state.enabled) {
+          state.nextPing = Date.now() + fallback;
+          await this.ctx.storage.setAlarm(state.nextPing);
+          await this.save(state);
+          return;
+        }
+      }
+      await this.schedule(state);
+    });
+  }
+}

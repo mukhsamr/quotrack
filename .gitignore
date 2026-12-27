@@ -1,0 +1,44 @@
+node_modules
+
+# Output
+.output
+.vercel
+.netlify
+.wrangler
+.cloudflare
+/.svelte-kit
+/build
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+!.env.example
+!.env.test
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# Source reference
+/9router/
+
+# Local editor settings and diagnostics
+/.vscode/
+/diagnostics/
+
+# Stray local directories
+/.dev.vars.exampl/
+/README.m/
+/svelte.config.j/
+/tsconfig.jso/
+/vite.config.t/
+/wrangler.build.json/
+/wrangler.json/

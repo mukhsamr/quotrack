@@ -1,0 +1,7 @@
+{
+  "name": "quotrack",
+  "main": ".svelte-kit/cloudflare-tmp/svelte-worker.js",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": ".svelte-kit/cloudflare", "binding": "ASSETS" }
+}

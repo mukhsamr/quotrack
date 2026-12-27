@@ -4,13 +4,13 @@ Dashboard pribadi untuk satu akun Codex. SvelteKit berjalan di Cloudflare Worker
 
 ## Menjalankan lokal
 
-Jalankan `npm ci`. Salin `.dev.vars.example` ke `.dev.vars`, lalu isi kedua field dengan **nilai berbeda**. Untuk setiap field, buat nilai baru dengan perintah berikut.
+Gunakan Bun 1.4.2 atau lebih baru. Jalankan `bun install --frozen-lockfile`. Salin `.dev.vars.example` ke `.dev.vars`, lalu isi kedua field dengan **nilai berbeda**. Untuk setiap field, buat nilai baru dengan perintah berikut.
 
 ```sh
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
+bun -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-Jalankan `npm run dev` dan buka `http://localhost:1455`. Gunakan `DASHBOARD_SECRET` sebagai kunci masuk dashboard. `TOKEN_KEY` dipakai untuk mengenkripsi token OAuth dan harus dipertahankan selama koneksi akun perlu dipakai. Jika kunci token hilang atau diganti, sambungkan ulang akun.
+Jalankan `bun run dev` dan buka `http://localhost:1455`. Gunakan `DASHBOARD_SECRET` sebagai kunci masuk dashboard. `TOKEN_KEY` dipakai untuk mengenkripsi token OAuth dan harus dipertahankan selama koneksi akun perlu dipakai. Jika kunci token hilang atau diganti, sambungkan ulang akun.
 
 ## Menghubungkan Codex
 
@@ -23,19 +23,19 @@ Tombol keluar mengakhiri sesi dashboard pada browser. Tombol putuskan sambungan 
 ## Deploy
 
 ```sh
-npx wrangler whoami
-npm run deploy -- --secrets-file .wrangler/quotrack-secrets.json
+bun run wrangler whoami
+bun run deploy --secrets-file .wrangler/quotrack-secrets.json
 ```
 
 Untuk login Google di deployment, jalankan helper sekali pada komputer yang membuka browser.
 
 ```sh
-node scripts/login-helper.mjs https://quotrack.example.workers.dev
+bun scripts/login-helper.mjs https://quotrack.example.workers.dev
 ```
 
 Ganti alamat contoh dengan origin deployment Anda. Biarkan port lokal 1455 tersedia, lalu klik **Masuk dengan Codex** di deployment. Helper berhenti setelah meneruskan callback atau setelah 20 menit.
 
-Simpan `DASHBOARD_SECRET` dan `TOKEN_KEY` di file JSON lokal yang diabaikan Git. Sertakan file itu pada setiap deployment agar secret tetap tersedia. Jika Wrangler belum punya sesi, jalankan `npx wrangler login` terlebih dahulu. Pengaturan `CODEX_PING_MODEL` ada di `wrangler.jsonc`.
+Simpan `DASHBOARD_SECRET` dan `TOKEN_KEY` di file JSON lokal yang diabaikan Git. Sertakan file itu pada setiap deployment agar secret tetap tersedia. Jika Wrangler belum punya sesi, jalankan `bun run wrangler login` terlebih dahulu. Pengaturan `CODEX_PING_MODEL` ada di `wrangler.jsonc`.
 
 ## Kompatibilitas
 

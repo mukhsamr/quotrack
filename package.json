@@ -3,10 +3,6 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "imports": {
-    "#lib": "./src/lib/index.js",
-    "#lib/*": "./src/lib/*"
-  },
   "scripts": {
     "dev": "concurrently --kill-others --names tracker,vite \"wrangler dev --config wrangler.tracker-dev.jsonc --port 1456 --inspector-port 0\" \"vite dev --host localhost --port 1455 --strictPort\"",
     "build": "vite build",

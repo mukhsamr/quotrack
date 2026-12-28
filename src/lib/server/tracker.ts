@@ -1,7 +1,7 @@
 import type { Dashboard, Snapshot } from '../quota';
 import { isNewAccountId } from './browser-login';
 import {
-  CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens,
+  CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens, tokenEmail,
   type Tokens
 } from './codex';
 
@@ -57,6 +57,7 @@ export class Tracker {
       { name: 'AES-GCM', iv }, await this.key(), new TextEncoder().encode(JSON.stringify(tokens))
     );
     state.sealed = { iv: Array.from(iv), data };
+    state.email = tokens.email ?? state.email;
     await this.save(state);
   }
 
@@ -98,6 +99,7 @@ export class Tracker {
 
   private async readUsage(state: State): Promise<Snapshot> {
     return this.authenticated(state, async (tokens) => {
+      state.email ??= tokens.email ?? tokenEmail(tokens.access_token);
       const [usage, bank] = await Promise.all([
         codexRequest('/wham/usage', tokens),
         codexRequest('/wham/rate-limit-reset-credits', tokens).catch(() => null)
@@ -155,7 +157,7 @@ export class Tracker {
   private view(state: State): Dashboard {
     const { enabled, lastPing, nextPing, notice, snapshot } = state;
     return {
-      connected: !!state.sealed, enabled, lastPing, nextPing, notice, snapshot, bank: state.bank ?? snapshot?.bank ?? null
+      connected: !!state.sealed, email: state.email, enabled, lastPing, nextPing, notice, snapshot, bank: state.bank ?? snapshot?.bank ?? null
     };
   }
 
@@ -175,6 +177,13 @@ export class Tracker {
         return new Response(null, { status: 204 });
       }
       const state = await this.load();
+      if (path === '/oauth-pending' && request.method === 'GET') {
+        const grant = state.oauth;
+        if (!grant || grant.state !== request.headers.get('X-Quotrack-OAuth-State') || grant.expiresAt <= Date.now()) {
+          return new Response(null, { status: 404 });
+        }
+        return Response.json({ url: grant.url, label: state.label });
+      }
       if (request.method === 'GET') return Response.json({ ...this.view(state), label: state.label });
       const { action, id, label, state: callbackState, code, redirectUri, clientId } = await request.json<{
         action: string; id?: string; label?: string; state?: string; code?: string | null; redirectUri?: string; clientId?: string;

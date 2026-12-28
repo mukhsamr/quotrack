@@ -5,9 +5,17 @@
 @source '../node_modules/@nqmcreative/ui-matte/dist/styles/matte';
 @source '../node_modules/@nqmcreative/ui-matte/dist/core';
 
+:root:not(.dark) {
+  --color-bg: #fff;
+  --color-bg-alt: #f7f8fa;
+  --color-bg-inset: #eef1f4;
+  --color-hairline: #e2e6eb;
+  --color-hairline-strong: #cbd2da;
+}
+
 @layer base {
   body {
-    @apply bg-bg font-sans text-[15px] leading-relaxed text-text;
+    @apply flex min-h-dvh flex-col bg-bg font-sans text-[15px] leading-relaxed text-text;
   }
 
   h1, h2 {

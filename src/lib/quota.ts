@@ -21,6 +21,7 @@ export interface Snapshot {
 }
 
 export interface Dashboard {
+  email?: string;
   connected: boolean;
   snapshot: Snapshot | null;
   bank: Snapshot['bank'] | null;

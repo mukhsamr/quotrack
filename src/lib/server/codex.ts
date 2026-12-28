@@ -10,6 +10,7 @@ export interface Tokens {
   expires_at: number;
   client_id?: string;
   account_id?: string;
+  email?: string;
 }
 
 export class CodexError extends Error {
@@ -54,6 +55,7 @@ async function tokenRequest(fields: Record<string, string>, oauthClientId: strin
   return {
     access_token: data.access_token, refresh_token: refresh, client_id: oauthClientId,
     account_id: accountId(data.id_token) ?? accountId(data.access_token) ?? previous?.account_id,
+    email: tokenEmail(data.id_token) ?? tokenEmail(data.access_token) ?? previous?.email,
     expires_at: Date.now() + 1000 * (Number(data.expires_in) || 1800)
   };
 }
@@ -62,15 +64,25 @@ export function refreshTokens(tokens: Tokens) {
   return tokenRequest({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token }, tokens.client_id ?? clientId, tokens);
 }
 
-function accountId(token?: string): string | undefined {
+function tokenClaims(token?: string) {
   try {
     const encoded = token?.split('.')[1];
     if (!encoded) return undefined;
-    const id = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))['https://api.openai.com/auth']?.chatgpt_account_id;
-    return typeof id === 'string' ? id : undefined;
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
   } catch {
     return undefined;
   }
+}
+
+function accountId(token?: string): string | undefined {
+  const id = tokenClaims(token)?.['https://api.openai.com/auth']?.chatgpt_account_id;
+  return typeof id === 'string' ? id : undefined;
+}
+
+export function tokenEmail(token?: string): string | undefined {
+  const claims = tokenClaims(token);
+  const email = claims?.email ?? claims?.['https://api.openai.com/profile']?.email;
+  return typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email) ? email : undefined;
 }
 
 export function codexRequest(path: string, tokens: Tokens, body?: object, stream = false) {

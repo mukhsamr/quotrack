@@ -1,10 +1,14 @@
 <script lang="ts">
   import {
-    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, EmptyState, Field, Input, Progress, Switch, ThemeToggle,
+    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, Field, Input, MobileList, Modal, Progress, Switch, ThemeToggle,
     applyTheme, storedTheme
   } from '@nqmcreative/ui-matte';
-  import Activity from '@lucide/svelte/icons/activity';
+  import logo from '$lib/assets/favicon.svg';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import CalendarDays from '@lucide/svelte/icons/calendar-days';
+  import Clock from '@lucide/svelte/icons/clock';
+  import Hourglass from '@lucide/svelte/icons/hourglass';
+  import Inbox from '@lucide/svelte/icons/inbox';
   import Link2 from '@lucide/svelte/icons/link-2';
   import Plus from '@lucide/svelte/icons/plus';
   import LogOut from '@lucide/svelte/icons/log-out';
@@ -21,17 +25,24 @@
   let { data, form }: { data: PageData; form: ActionData } = $props();
   let accounts = $derived(data.accounts);
   let active = $state<string | null>(null);
-  let now = $state(Date.now());
+  const pageOpenedAt = Date.now();
+  let now = $state(pageOpenedAt);
   let confirmation = $state<{ action: 'logout' } | { action: 'disconnect'; id: string; label: string } | null>(null);
   let confirmationOpen = $state(false);
   let confirmationForm = $state<HTMLFormElement>();
+  let connectOpen = $state(false);
+  const sampleAccounts = [
+    { label: 'Akun kerja', email: 'kerja@example.com', tone: 'brand', sessionUsed: 24, weeklyUsed: 58, credits: 1, enabled: true },
+    { label: 'Akun pribadi', email: 'pribadi@example.com', tone: 'violet', sessionUsed: 88, weeklyUsed: 32, credits: 0, enabled: false }
+  ] as const;
+  const sampleCredit = { grantedAt: pageOpenedAt - 2 * 86_400_000, expiresAt: pageOpenedAt + 5 * 86_400_000 };
 
   onMount(() => { applyTheme(storedTheme()); });
 
-  const submit: SubmitFunction<Record<string, unknown> | undefined, Record<string, unknown> | undefined> = ({ formData, cancel }) => {
+  const submit: SubmitFunction<Record<string, unknown> | undefined, Record<string, unknown> | undefined> = ({ formData, cancel, action: target }) => {
     if (active) { cancel(); return; }
     const action = formData.get('action');
-    active = action ? formData.get('account') + ':' + action : 'login';
+    active = action ? formData.get('account') + ':' + action : target.search.slice(2);
     return async ({ update }) => {
       try { await update(); } finally { active = null; }
     };
@@ -49,6 +60,14 @@
   const timeFormatter = new Intl.DateTimeFormat('id-ID', {
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta'
   });
+
+  const creditDateFormatter = new Intl.DateTimeFormat('id-ID', {
+    day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta'
+  });
+
+  function creditDate(timestamp: number | null) {
+    return timestamp ? creditDateFormatter.format(timestamp) + ' · ' + timeFormatter.format(timestamp) + ' WIB' : 'Belum tersedia';
+  }
 
   function date(timestamp: number | null) {
     return timestamp ? dateFormatter.format(timestamp) : 'Belum tersedia';
@@ -72,25 +91,109 @@
   <meta name="description" content="Pantau penggunaan dan waktu reset kuota Codex." />
 </svelte:head>
 
-{#snippet quota(label: string, window: QuotaWindow | null | undefined)}
-  <div class="grid gap-2">
-    <div class="flex items-baseline justify-between gap-2">
-      <h3 class="font-heading text-sm font-semibold">{label}</h3>
-      {#if window}
-        <span class="font-mono text-sm font-medium text-brand">{Number((100 - window.used).toFixed(1))}% tersisa</span>
+{#snippet resetBalance(balance: number | null | undefined)}
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h3 class="flex items-center gap-2 text-sm font-medium">
+      <Wallet size={16} aria-hidden="true" class="text-text-muted" /> Bank reset
+    </h3>
+    <Badge tone={(balance ?? 0) > 0 ? 'success' : 'neutral'} class={(balance ?? 0) > 0 ? '' : 'bg-bg-inset! text-text-muted!'}>
+      {balance ?? '—'} kredit tersedia
+    </Badge>
+  </div>
+{/snippet}
+
+{#snippet creditDateValue(timestamp: number | null)}
+  {#if timestamp}
+    <time datetime={new Date(timestamp).toISOString()}>{creditDate(timestamp)}</time>
+  {:else}
+    {creditDate(timestamp)}
+  {/if}
+{/snippet}
+
+{#snippet creditList(credits: { grantedAt: number | null; expiresAt: number | null }[], detailsAvailable: boolean)}
+  <MobileList variant="inset" class="mt-2" aria-label="Daftar kredit reset">
+    {#if credits.length}
+      {#each credits as credit}
+        {const hoursLeft = $derived(credit.expiresAt ? Math.max(0, Math.floor((credit.expiresAt - now) / 3_600_000)) : 0)}
+        <li class="grid grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)] items-center gap-3 px-3 py-3 text-xs sm:px-4">
+          <div class="grid gap-2 text-text-secondary">
+            <div class="flex items-start gap-2">
+              <CalendarDays size={14} class="shrink-0 text-text-muted" aria-hidden="true" />
+              <span><span class="block text-text-muted">Diberikan</span>{@render creditDateValue(credit.grantedAt)}</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <Clock size={14} class="shrink-0 text-text-muted" aria-hidden="true" />
+              <span><span class="block text-text-muted">Kedaluwarsa</span>{@render creditDateValue(credit.expiresAt)}</span>
+            </div>
+          </div>
+          <div class="grid min-w-0 gap-1 border-l border-hairline pl-3 text-right">
+            <span class="flex items-center justify-end gap-1 text-text-muted">
+              <Hourglass size={13} class="shrink-0" aria-hidden="true" /> Sisa waktu
+            </span>
+            {#if credit.expiresAt && credit.expiresAt > now}
+              <span class="font-heading text-lg leading-tight font-semibold tabular-nums sm:text-xl">
+                {hoursLeft ? `${Math.floor(hoursLeft / 24)} hari ${hoursLeft % 24} jam` : '< 1 jam'}
+              </span>
+            {:else}
+              <span class="text-sm font-medium">{credit.expiresAt ? 'Sudah kedaluwarsa' : 'Belum tersedia'}</span>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    {:else}
+      <li class="grid justify-items-center gap-2 px-4 py-4 text-center text-sm text-text-muted">
+        <Inbox size={20} aria-hidden="true" />
+        <span>{detailsAvailable ? 'Belum ada kredit reset' : 'Rincian kredit belum tersedia'}</span>
+      </li>
+    {/if}
+  </MobileList>
+{/snippet}
+
+{#snippet connectForm()}
+  <form class="grid gap-4" method="POST" action="?/connect">
+    <Field for="account-label" label="Nama akun">
+      <Input id="account-label" name="label" size="lg" maxlength={80} placeholder="Contoh: Akun kerja" required />
+    </Field>
+    <Button type="submit" size="lg" block>
+      {#snippet icon()}<Link2 />{/snippet}
+      {data.manualOAuth ? 'Mulai login Codex' : 'Hubungkan Codex'}
+    </Button>
+  </form>
+{/snippet}
+
+{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleReset?: string)}
+  {const available = $derived(window ? Math.min(100, Math.max(0, 100 - window.used)) : null)}
+  {const tone = $derived(available === null || available > 50 ? 'brand' : available > 20 ? 'warning' : 'danger')}
+  <div class="grid content-start gap-3 bg-bg-alt p-3 sm:p-4">
+    <h3 class="flex items-center gap-1.5 text-sm font-normal text-text-secondary">
+      {#if label === '5 jam'}
+        <Clock size={14} class="shrink-0 text-text-muted" aria-hidden="true" />
       {:else}
-        <span class="text-sm text-text-muted">Belum tersedia</span>
+        <CalendarDays size={14} class="shrink-0 text-text-muted" aria-hidden="true" />
       {/if}
-    </div>
+      {label}
+    </h3>
+    <p class="flex min-h-9 flex-wrap items-baseline gap-x-2">
+      {#if available !== null}
+        <span class={['font-heading text-2xl leading-none font-semibold tracking-tight tabular-nums sm:text-3xl', { 'text-danger': tone === 'danger', 'text-warning': tone === 'warning' }]}>
+          {Number(available.toFixed(1))}%
+        </span>
+        <span class="text-xs text-text-muted">tersisa</span>
+      {:else}
+        <span class="text-sm leading-tight font-medium text-text-muted">Belum tersedia</span>
+      {/if}
+    </p>
     {#if window}
-      <Progress value={100 - window.used} label={'Sisa kuota ' + label} class="[&>div:first-child]:sr-only" />
+      <Progress value={available ?? 0} {tone} size="md" label={'Sisa kuota ' + label} class="[&>div:first-child]:sr-only" />
     {:else}
       <div class="h-2 bg-bg-inset" aria-hidden="true"></div>
     {/if}
-    {#if window?.resetAt}
+    {#if sampleReset}
+      <p class="text-xs font-medium text-text-secondary">{sampleReset}</p>
+    {:else if window?.resetAt}
       <p class="text-xs text-text-muted">
-        Reset <time datetime={new Date(window.resetAt).toISOString()}>{dateTime(window.resetAt)}</time>
-        <span class="block">{window.resetAt > now ? 'Dalam ' + remaining(window.resetAt) : 'Waktu reset telah lewat'}</span>
+        <span class="block font-medium text-text-secondary">{window.resetAt > now ? 'Reset dalam ' + remaining(window.resetAt) : 'Waktu reset telah lewat'}</span>
+        <time datetime={new Date(window.resetAt).toISOString()}>{dateTime(window.resetAt)}</time>
       </p>
     {:else}
       <p class="text-xs text-text-muted">Waktu reset belum tersedia</p>
@@ -99,19 +202,17 @@
 {/snippet}
 
 {#if accounts}
-<header class="border-b border-hairline bg-bg-alt">
+<header class="border-b border-hairline bg-bg">
   <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
     <a href="/" class="inline-flex items-center gap-3 font-heading text-lg font-semibold">
-      <span class="grid size-9 place-items-center bg-brand text-text-inverse">
-        <Activity size={19} aria-hidden="true" />
-      </span>
+      <img src={logo} alt="" width="36" height="36" class="size-9 shrink-0" />
       Quotrack
     </a>
 
     <div class="flex items-center gap-2">
-      <ThemeToggle />
+      <ThemeToggle class="bg-bg-alt! text-text-secondary!" />
       <Button
-        type="button" variant="ghost" tone="neutral" size="sm" aria-label="Keluar dari dashboard"
+        type="button" variant="ghost" tone="neutral" size="md" class="text-text-secondary!" aria-label="Keluar dari dashboard"
         disabled={!!active}
         onclick={() => { confirmation = { action: 'logout' }; confirmationOpen = true; }}
       >
@@ -126,11 +227,9 @@
 {#if !accounts}
 <main class="grid min-h-dvh place-items-center bg-bg-alt px-4 py-8 sm:px-6">
   <Card padded={false} class="w-full max-w-md">
-    <div class="p-6 sm:p-10">
-      <div class="mb-8 grid justify-items-center gap-4 text-center">
-        <span class="grid size-12 place-items-center bg-brand text-text-inverse">
-          <Activity size={24} aria-hidden="true" />
-        </span>
+    <div class="p-6 sm:p-8">
+      <div class="mb-6 grid gap-4">
+        <img src={logo} alt="Quotrack" width="44" height="44" class="size-11" />
         <h1 class="text-2xl leading-tight sm:text-3xl">
           {data.configured ? 'Masuk ke Quotrack' : 'Konfigurasi Worker'}
         </h1>
@@ -157,58 +256,115 @@
   </Card>
 </main>
 {:else}
-<main class="mx-auto max-w-6xl px-4 pt-8 pb-12 sm:px-6 sm:pt-12">
-  <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
-    <div class="space-y-2">
-      <h1 class="text-4xl leading-tight sm:text-5xl">Kuota Codex</h1>
-      <p class="text-sm text-text-muted">{accounts.length} akun terhubung</p>
+<main class="grow bg-bg-alt">
+<div class={['mx-auto px-4 pt-7 pb-12 sm:px-6 sm:pt-10', !accounts.length && data.pendingOAuth ? 'max-w-2xl' : 'max-w-6xl']}>
+  {#if accounts.length || !data.pendingOAuth}
+  <div class="mb-6 grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+    <div class="space-y-1">
+      <h1 class="text-3xl leading-tight sm:text-4xl">Kuota Codex</h1>
+      <p class="text-sm text-text-muted">{accounts.length ? accounts.length + ' akun terhubung' : 'Contoh akun Codex'}</p>
     </div>
+    {#if data.oauthReady}
+      <div>
+        <Button type="button" size="lg" class="font-medium!" aria-haspopup="dialog" onclick={() => { connectOpen = true; }}>
+          {#snippet icon()}<Plus />{/snippet}
+          Tambah akun
+        </Button>
+      </div>
+    {/if}
   </div>
+  {/if}
 
   {#if form?.error}<Alert class="mb-6" tone="danger">{form.error}</Alert>{/if}
 
-  {#if data.oauthReady}
-    <details class="group mb-6 border border-hairline bg-bg-alt" open={accounts.length === 0}>
-      <summary class="flex min-h-12 cursor-pointer list-none items-center gap-2 px-4 font-medium text-brand">
-        <Plus size={18} aria-hidden="true" />
-        Tambah akun Codex
-        <ChevronDown size={16} aria-hidden="true" class="ml-auto motion-safe:transition-transform group-open:rotate-180" />
-      </summary>
-      <form class="grid gap-4 border-t border-hairline p-4 sm:flex sm:items-end" method="POST" action="?/connect">
-        <Field class="w-full sm:max-w-xs" for="account-label" label="Nama akun">
-          <Input id="account-label" name="label" maxlength={80} placeholder="Contoh: Akun kerja" required />
-        </Field>
-        <Button type="submit">
-          {#snippet icon()}<Link2 />{/snippet}
-          Hubungkan Codex
-        </Button>
-      </form>
-      {#if data.requiresHelper}
-        <p class="px-4 pb-4 text-sm text-text-muted">Pastikan helper login Quotrack berjalan di komputer ini.</p>
-      {/if}
-    </details>
-  {:else}
+  {#if !data.oauthReady}
     <Alert class="mb-6" tone="warning">Callback browser Codex belum dikonfigurasi pada Worker ini.</Alert>
   {/if}
 
-  {#if accounts.length === 0}
-    <EmptyState title="Belum ada akun Codex" description="Hubungkan akun untuk melihat kuotanya.">
-      {#snippet icon()}<Activity />{/snippet}
-    </EmptyState>
-  {:else}
-    <ul class="grid gap-4 md:grid-cols-2" aria-label="Akun Codex">
+  {#if data.pendingOAuth}
+    <section class="mb-6" aria-labelledby="pending-codex">
+      <Card>
+        <div class="grid gap-4">
+          <svelte:element this={accounts.length ? 'h2' : 'h1'} id="pending-codex" class="text-xl wrap-anywhere">Sambungkan {data.pendingOAuth.label} ke Codex</svelte:element>
+          <div>
+            <Button href={data.pendingOAuth.url} target="_blank" rel="noopener noreferrer" variant="outline">
+              {#snippet icon()}<Link2 />{/snippet}
+              Buka login OpenAI
+            </Button>
+          </div>
+          <form class={['grid gap-3', accounts.length && 'sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start']} method="POST" action="?/complete" {@attach fromAction(enhance, () => submit)}>
+            <div>
+              <Field for="codex-callback" label="URL callback Codex">
+                <Input id="codex-callback" name="callback" type="url" maxlength={4096} autocomplete="off" spellcheck={false} required aria-describedby="codex-callback-help" />
+              </Field>
+              <p id="codex-callback-help" class="mt-2 text-sm text-text-muted">
+                Setelah masuk ke OpenAI, salin URL lengkap dari bilah alamat tab yang membuka 127.0.0.1, meskipun halaman itu gagal dimuat. Tempel URL di sini.
+              </p>
+            </div>
+            <Button type="submit" size="lg" class={accounts.length ? 'sm:mt-7' : ''} loading={active === 'complete'} disabled={!!active}>
+              Selesaikan sambungan
+            </Button>
+          </form>
+        </div>
+      </Card>
+    </section>
+  {/if}
+
+  {#if !accounts.length && !data.pendingOAuth}
+    <ul class="grid gap-4 md:grid-cols-2 lg:gap-5" aria-label="Contoh akun Codex">
+      {#each sampleAccounts as sample (sample.label)}
+      <li class="min-w-0">
+        <Card class="h-full">
+          {#snippet header()}
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-3">
+                <Avatar name={sample.label} size="md" tone={sample.tone} aria-hidden="true" />
+                <div class="min-w-0">
+                  <h2 class="text-lg leading-tight font-medium">{sample.label}</h2>
+                  <p class="mt-1 text-xs text-text-muted wrap-anywhere">{sample.email}</p>
+                </div>
+              </div>
+              <Button type="button" size="md" variant="soft" tone="neutral" class="w-10 px-0!" aria-label="Perbarui kuota" disabled>
+                {#snippet icon()}<RefreshCw />{/snippet}
+              </Button>
+            </div>
+          {/snippet}
+          <div class="grid grid-cols-2 gap-2 sm:gap-3">
+            {@render quota('5 jam', { name: '5 jam', used: sample.sessionUsed, resetAt: null, seconds: null }, 'Reset dalam 2 jam')}
+            {@render quota('1 pekan', { name: '1 pekan', used: sample.weeklyUsed, resetAt: null, seconds: null }, 'Reset dalam 3 hari')}
+          </div>
+          <section class="mt-6">
+            {@render resetBalance(sample.credits)}
+            {@render creditList(sample.credits ? [sampleCredit] : [], true)}
+          </section>
+          {#snippet footer()}
+            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <Switch checked={sample.enabled} label="Auto-ping" size="sm" class="min-h-10 items-center!" disabled />
+              <Button type="button" variant="ghost" tone="danger" size="sm" class="min-h-10" disabled>
+                {#snippet icon()}<Unplug />{/snippet}
+                Keluar Codex
+              </Button>
+            </div>
+          {/snippet}
+        </Card>
+      </li>
+      {/each}
+    </ul>
+  {:else if accounts.length}
+    <ul class="grid gap-4 md:grid-cols-2 lg:gap-5" aria-label="Akun Codex">
       {#each accounts as dashboard (dashboard.id)}
         <li class="min-w-0">
           <Card class="h-full">
             {#snippet header()}
               <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="flex min-w-0 flex-1 items-start gap-3">
-                  <Avatar name={dashboard.label} size="lg" class="shrink-0" aria-hidden="true" />
+                <div class="flex min-w-0 flex-[1_1_12rem] items-start gap-3">
+                  <Avatar name={dashboard.label} size="md" tone="neutral" class="shrink-0" aria-hidden="true" />
                   <div class="min-w-0 space-y-1">
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <h2 class="text-xl wrap-anywhere">{dashboard.label}</h2>
+                      <h2 class="text-lg leading-tight font-medium wrap-anywhere">{dashboard.label}</h2>
                       {#if dashboard.snapshot?.plan}<Badge tone="neutral">{dashboard.snapshot.plan}</Badge>{/if}
                     </div>
+                    <p class="text-xs text-text-secondary wrap-anywhere">{dashboard.email ?? 'Email belum tersedia'}</p>
                     <p class="text-xs text-text-muted">
                       {dashboard.snapshot?.checkedAt ? 'Diperbarui ' + dateTime(dashboard.snapshot.checkedAt) : 'Belum ada pembacaan kuota'}
                     </p>
@@ -216,9 +372,8 @@
                 </div>
                 <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
                   <input type="hidden" name="account" value={dashboard.id} />
-                  <Button type="submit" name="action" value="refresh" variant="outline" size="sm" loading={active === dashboard.id + ':refresh'} disabled={!!active}>
+                  <Button type="submit" name="action" value="refresh" variant="soft" tone="neutral" size="md" class="w-10 px-0! bg-bg-inset! text-text-secondary! hover:bg-hairline!" aria-label="Perbarui kuota" title="Perbarui kuota" loading={active === dashboard.id + ':refresh'} disabled={!!active}>
                     {#snippet icon()}<RefreshCw />{/snippet}
-                    Perbarui kuota
                   </Button>
                 </form>
               </div>
@@ -226,52 +381,18 @@
 
             {#if dashboard.notice}<Alert class="mb-4" tone="info" role="status">{dashboard.notice}</Alert>{/if}
 
-            <div class="grid gap-4 border border-hairline bg-bg-alt p-4">
+            <div class="grid grid-cols-2 gap-2 sm:gap-3">
               {@render quota('5 jam', dashboard.snapshot?.session)}
-              <div class="border-t border-hairline pt-4">
-                {@render quota('1 pekan', dashboard.snapshot?.weekly)}
-              </div>
+              {@render quota('1 pekan', dashboard.snapshot?.weekly)}
             </div>
 
-            <section class="mt-5 space-y-3 border-t border-hairline pt-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3 class="flex items-center gap-2 font-heading text-sm font-semibold">
-                  <Wallet size={16} aria-hidden="true" /> Bank reset
-                </h3>
-                <span class="text-sm text-text-secondary">
-                  <span class="font-mono font-medium">{dashboard.bank?.balance ?? '—'}</span> kredit tersedia
-                </span>
-              </div>
-              {#if dashboard.bank?.credits.length}
-                <ul class="divide-y divide-hairline border-y border-hairline text-sm">
-                  {#each dashboard.bank.credits as credit}
-                    <li class="grid gap-1 py-2">
-                      <span class="font-medium">{credit.status}</span>
-                      {#if credit.grantedAt}
-                        <span class="text-xs text-text-muted">
-                          Diterima <time datetime={new Date(credit.grantedAt).toISOString()}>{date(credit.grantedAt)}</time>
-                        </span>
-                      {/if}
-                      <span class="text-xs text-text-muted">
-                        Kedaluwarsa
-                        {#if credit.expiresAt}
-                          <time datetime={new Date(credit.expiresAt).toISOString()}>{date(credit.expiresAt)}</time>
-                        {:else}
-                          {date(null)}
-                        {/if}
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="text-xs text-text-muted">
-                  {dashboard.bank?.detailsAvailable ? 'Belum ada kredit reset.' : 'Rincian kredit belum tersedia.'}
-                </p>
-              {/if}
+            <section class="mt-6 space-y-2">
+              {@render resetBalance(dashboard.bank?.balance)}
+              {@render creditList(dashboard.bank?.credits ?? [], dashboard.bank?.detailsAvailable ?? false)}
 
               {#if (dashboard.bank?.balance ?? 0) > 0}
                 <details class="group">
-                  <summary class="flex min-h-9 cursor-pointer list-none items-center gap-2 text-sm font-medium text-brand">
+                  <summary class="flex min-h-10 w-fit cursor-pointer list-none items-center gap-2 text-sm font-medium text-brand [&::-webkit-details-marker]:hidden">
                     Gunakan kredit reset
                     <ChevronDown size={16} aria-hidden="true" class="motion-safe:transition-transform group-open:rotate-180" />
                   </summary>
@@ -279,7 +400,7 @@
                     <input type="hidden" name="account" value={dashboard.id} />
                     <input type="hidden" name="id" value={data.redeemId} />
                     <Checkbox name="confirm" value="yes" required label="Saya setuju memakai satu kredit untuk mereset kuota." />
-                    <Button type="submit" name="action" value="redeem" size="sm" loading={active === dashboard.id + ':redeem'} disabled={!!active}>
+                    <Button type="submit" name="action" value="redeem" size="md" loading={active === dashboard.id + ':redeem'} disabled={!!active}>
                       Konfirmasi penggunaan kredit
                     </Button>
                   </form>
@@ -288,9 +409,19 @@
             </section>
 
             {#snippet footer()}
-              <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
+                  <input type="hidden" name="account" value={dashboard.id} />
+                  <Switch
+                    type="submit" name="action" value={dashboard.enabled ? 'disable' : 'enable'}
+                    bind:checked={() => dashboard.enabled, () => {}}
+                    label="Auto-ping" size="sm" class="min-h-10 items-center! [&>button]:before:absolute [&>button]:before:-inset-y-3 [&>button]:before:inset-x-0" disabled={!!active}
+                  />
+                </form>
                 <Button
-                  type="button" variant="solid" tone="danger" size="sm"
+                  type="button" variant="ghost" tone="danger" size="sm"
+                  class="min-h-10 text-text-secondary! hover:bg-danger-light! hover:text-danger!"
+                  aria-label="Keluar dari akun Codex"
                   loading={active === dashboard.id + ':disconnect'} disabled={!!active}
                   onclick={() => {
                     confirmation = { action: 'disconnect', id: dashboard.id, label: dashboard.label };
@@ -298,17 +429,8 @@
                   }}
                 >
                   {#snippet icon()}<Unplug />{/snippet}
-                  Putuskan sambungan Codex
+                  Keluar Codex
                 </Button>
-                <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
-                  <input type="hidden" name="account" value={dashboard.id} />
-                  <!-- Reflect the server-confirmed setting after submission. -->
-                  <Switch
-                    type="submit" name="action" value={dashboard.enabled ? 'disable' : 'enable'}
-                    bind:checked={() => dashboard.enabled, () => {}}
-                    label="Auto-ping" size="sm" disabled={!!active}
-                  />
-                </form>
               </div>
             {/snippet}
           </Card>
@@ -316,7 +438,14 @@
       {/each}
     </ul>
   {/if}
+</div>
 </main>
+{/if}
+
+{#if accounts && data.oauthReady}
+  <Modal bind:open={connectOpen} title="Tambah akun Codex" size="sm">
+    {@render connectForm()}
+  </Modal>
 {/if}
 
 {#if confirmation && accounts}
@@ -333,12 +462,12 @@
 
   <ConfirmDialog
     bind:open={confirmationOpen}
-    title={confirmation.action === 'logout' ? 'Keluar dari Quotrack?' : 'Putuskan sambungan Codex?'}
+    title={confirmation.action === 'logout' ? 'Keluar dari Quotrack?' : 'Keluar dari akun Codex?'}
     description={confirmation.action === 'logout'
       ? 'Anda perlu memasukkan kunci akses untuk membuka dashboard kembali.'
       : `Sambungan dan data kuota untuk akun ${confirmation.label} akan dihapus.`}
     tone={confirmation.action === 'logout' ? 'neutral' : 'danger'}
-    confirmLabel={confirmation.action === 'logout' ? 'Keluar' : 'Putuskan sambungan'}
+    confirmLabel={confirmation.action === 'logout' ? 'Keluar' : 'Keluar Codex'}
     cancelLabel="Batal"
     onconfirm={() => confirmationForm?.requestSubmit()}
   />

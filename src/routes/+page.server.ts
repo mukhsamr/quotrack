@@ -1,7 +1,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import { browserClient, isNewAccountId, legacyAccount, loadAccounts, oauthCookie, tracker, updateAccountIndex } from '../lib/server/browser-login';
+import {
+  browserClient, completeOAuth, isNewAccountId, legacyAccount, loadAccounts, manualOAuthCookie,
+  oauthAttempt, oauthCookie, parseManualCallback, tracker, updateAccountIndex
+} from '../lib/server/browser-login';
 
 const cookieName = 'quotrack_session';
 const lifetime = 7 * 24 * 60 * 60;
@@ -33,12 +36,21 @@ export const load: PageServerLoad = async ({ platform, cookies, setHeaders, url 
     return { configured: true, accounts: null };
   }
   const oauth = browserClient(env, url.origin);
+  const attempt = oauth?.manual ? oauthAttempt(cookies.get(manualOAuthCookie)) : null;
+  let pendingOAuth: { url: string; label: string } | null = null;
+  if (attempt) {
+    const response = await tracker(env, attempt.id).fetch('https://tracker.internal/oauth-pending', {
+      headers: { 'X-Quotrack-OAuth-State': attempt.state }
+    });
+    if (response.ok) pendingOAuth = await response.json<{ url: string; label: string }>();
+  }
   return {
     configured: true,
     accounts: await loadAccounts(env),
     redeemId: crypto.randomUUID(),
     oauthReady: !!oauth,
-    requiresHelper: url.protocol === 'https:' && !!oauth?.redirectUri.startsWith('http:')
+    pendingOAuth,
+    manualOAuth: !!oauth?.manual
   };
 };
 
@@ -63,6 +75,7 @@ export const actions = {
       return fail(400, { error: 'Konfirmasi keluar diperlukan.' });
     }
     cookies.delete(cookieName, { path: '/' });
+    cookies.delete(manualOAuthCookie, { path: '/' });
     redirect(303, '/');
   },
   connect: async ({ platform, cookies, request, url }) => {
@@ -78,15 +91,36 @@ export const actions = {
     }
     const accountId = crypto.randomUUID();
     const response = await tracker(env, accountId).fetch('https://tracker.internal/action', {
-      method: 'POST', body: JSON.stringify({ action: 'oauth-start', label: label.trim(), ...client })
+      method: 'POST', body: JSON.stringify({
+        action: 'oauth-start', label: label.trim(), redirectUri: client.redirectUri, clientId: client.clientId
+      })
     });
     if (!response.ok) return fail(400, { error: 'Login browser Codex tidak dapat dimulai.' });
     const grant = await response.json<{ url: string; state: string }>();
-    cookies.set(oauthCookie, grant.state + '.' + accountId, {
-      path: '/auth/callback', httpOnly: true, sameSite: 'lax',
+    cookies.set(client.manual ? manualOAuthCookie : oauthCookie, grant.state + '.' + accountId, {
+      path: client.manual ? '/' : '/auth/callback', httpOnly: true, sameSite: 'lax',
       secure: url.protocol === 'https:', maxAge: 900
     });
-    redirect(303, grant.url);
+    redirect(303, client.manual ? '/' : grant.url);
+  },
+  complete: async ({ platform, cookies, request, url }) => {
+    const env = platform?.env;
+    if (!configured(env) || !valid(env.DASHBOARD_SECRET, cookies.get(cookieName))) {
+      return fail(401, { error: 'Masuk kembali ke Quotrack untuk melanjutkan.' });
+    }
+    const attempt = oauthAttempt(cookies.get(manualOAuthCookie));
+    if (!browserClient(env, url.origin)?.manual || !attempt) {
+      return fail(400, { error: 'Mulai login Codex baru dari dashboard.' });
+    }
+    const value = (await request.formData()).get('callback');
+    const callback = typeof value === 'string' && value.length <= 4096 ? parseManualCallback(value.trim()) : null;
+    if (!callback || callback.state !== attempt.state) {
+      return fail(400, { error: 'Tempel URL callback lengkap dari percobaan login ini.' });
+    }
+    const failure = await completeOAuth(env, attempt, callback.code);
+    cookies.delete(manualOAuthCookie, { path: '/' });
+    if (failure) return fail(400, { error: failure });
+    redirect(303, '/');
   },
   tracker: async ({ platform, cookies, request }) => {
     const env = platform?.env;

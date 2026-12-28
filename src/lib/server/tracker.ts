@@ -1,7 +1,7 @@
 import type { Dashboard, Snapshot } from '../quota';
 import { isNewAccountId } from './browser-login';
 import {
-  CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens, tokenEmail,
+  CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens, tokenAvatar, tokenEmail,
   type Tokens
 } from './codex';
 
@@ -58,6 +58,7 @@ export class Tracker {
     );
     state.sealed = { iv: Array.from(iv), data };
     state.email = tokens.email ?? state.email;
+    state.avatarUrl = tokens.avatarUrl ?? state.avatarUrl;
     await this.save(state);
   }
 
@@ -100,6 +101,7 @@ export class Tracker {
   private async readUsage(state: State): Promise<Snapshot> {
     return this.authenticated(state, async (tokens) => {
       state.email ??= tokens.email ?? tokenEmail(tokens.access_token);
+      state.avatarUrl ??= tokens.avatarUrl ?? tokenAvatar(tokens.access_token);
       const [usage, bank] = await Promise.all([
         codexRequest('/wham/usage', tokens),
         codexRequest('/wham/rate-limit-reset-credits', tokens).catch(() => null)
@@ -157,7 +159,8 @@ export class Tracker {
   private view(state: State): Dashboard {
     const { enabled, lastPing, nextPing, notice, snapshot } = state;
     return {
-      connected: !!state.sealed, email: state.email, enabled, lastPing, nextPing, notice, snapshot, bank: state.bank ?? snapshot?.bank ?? null
+      connected: !!state.sealed, email: state.email, avatarUrl: state.avatarUrl,
+      enabled, lastPing, nextPing, notice, snapshot, bank: state.bank ?? snapshot?.bank ?? null
     };
   }
 

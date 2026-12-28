@@ -11,6 +11,7 @@ export interface Tokens {
   client_id?: string;
   account_id?: string;
   email?: string;
+  avatarUrl?: string;
 }
 
 export class CodexError extends Error {
@@ -56,6 +57,7 @@ async function tokenRequest(fields: Record<string, string>, oauthClientId: strin
     access_token: data.access_token, refresh_token: refresh, client_id: oauthClientId,
     account_id: accountId(data.id_token) ?? accountId(data.access_token) ?? previous?.account_id,
     email: tokenEmail(data.id_token) ?? tokenEmail(data.access_token) ?? previous?.email,
+    avatarUrl: tokenAvatar(data.id_token) ?? tokenAvatar(data.access_token) ?? previous?.avatarUrl,
     expires_at: Date.now() + 1000 * (Number(data.expires_in) || 1800)
   };
 }
@@ -83,6 +85,14 @@ export function tokenEmail(token?: string): string | undefined {
   const claims = tokenClaims(token);
   const email = claims?.email ?? claims?.['https://api.openai.com/profile']?.email;
   return typeof email === 'string' && email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email) ? email : undefined;
+}
+
+export function tokenAvatar(token?: string): string | undefined {
+  const claims = tokenClaims(token);
+  const picture = claims?.picture ?? claims?.['https://api.openai.com/profile']?.picture;
+  if (typeof picture !== 'string' || picture.length > 2048) return;
+  const url = URL.parse(picture);
+  if (url?.protocol === 'https:' && !url.username && !url.password) return url.href;
 }
 
 export function codexRequest(path: string, tokens: Tokens, body?: object, stream = false) {

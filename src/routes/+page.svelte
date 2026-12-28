@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, Field, Input, MobileList, Modal, Progress, Switch, ThemeToggle,
+    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, Field, Input, MobileList, Modal, Progress, Switch, ThemeToggle, Tooltip,
     applyTheme, storedTheme
   } from '@nqmcreative/ui-matte';
   import logo from '$lib/assets/favicon.svg';
@@ -18,6 +18,7 @@
   import { onMount } from 'svelte';
   import { fromAction } from 'svelte/attachments';
   import { enhance } from '$app/forms';
+  import { invalidateAll } from '$app/navigation';
   import type { SubmitFunction } from '@sveltejs/kit';
   import type { ActionData, PageData } from './$types';
   import type { QuotaWindow } from '../lib/quota';
@@ -38,6 +39,33 @@
   const sampleCredit = { grantedAt: pageOpenedAt - 2 * 86_400_000, expiresAt: pageOpenedAt + 5 * 86_400_000 };
 
   onMount(() => { applyTheme(storedTheme()); });
+
+  onMount(() => {
+    const controller = new AbortController();
+    const timer = setInterval(async () => {
+      if (document.hidden || active || connectOpen || confirmationOpen || data.pendingOAuth || !accounts?.length) return;
+
+      active = 'auto-refresh';
+      try {
+        await Promise.allSettled(accounts.map(({ id }) => fetch('?/tracker', {
+          method: 'POST',
+          headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
+          body: new URLSearchParams({ account: id, action: 'refresh' }),
+          signal: controller.signal
+        })));
+        if (!controller.signal.aborted) await invalidateAll();
+      } catch {
+        // Keep the current dashboard visible and retry on the next interval.
+      } finally {
+        active = null;
+      }
+    }, 30_000);
+
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  });
 
   const submit: SubmitFunction<Record<string, unknown> | undefined, Record<string, unknown> | undefined> = ({ formData, cancel, action: target }) => {
     if (active) { cancel(); return; }
@@ -77,12 +105,6 @@
     return date(timestamp) + ' · ' + timeFormatter.format(timestamp) + ' WIB';
   }
 
-  function remaining(timestamp: number) {
-    const minutes = Math.max(0, Math.ceil((timestamp - now) / 60_000));
-    const days = Math.floor(minutes / 1440);
-    const hours = Math.floor(minutes % 1440 / 60);
-    return (days ? days + ' hari ' : '') + (hours ? hours + ' jam ' : '') + minutes % 60 + ' mnt';
-  }
 </script>
 
 
@@ -161,16 +183,24 @@
   </form>
 {/snippet}
 
-{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleReset?: string)}
+{#snippet resetDuration(minutes: number)}
+  {const days = $derived(Math.floor(minutes / 1440))}
+  {const hours = $derived(Math.floor(minutes / 60) % 24)}
+  {const remainder = $derived(minutes % 60)}
+  {[days > 0 && `${days} hari`, hours > 0 && `${hours} jam`, remainder > 0 && `${remainder} menit`].filter(Boolean).join(' ') || '0 menit'}
+{/snippet}
+
+{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleMinutes?: number)}
   {const available = $derived(window ? Math.min(100, Math.max(0, 100 - window.used)) : null)}
   {const tone = $derived(available === null || available > 50 ? 'brand' : available > 20 ? 'warning' : 'danger')}
-  <div class="grid content-start gap-3 bg-bg-alt p-3 sm:p-4">
-    <h3 class="flex items-center gap-1.5 text-sm font-normal text-text-secondary">
+  <div class="grid grid-rows-[1fr_auto] border border-hairline bg-bg-alt">
+    <div class="relative isolate grid content-start gap-3 overflow-hidden p-3 sm:p-4">
       {#if label === '5 jam'}
-        <Clock size={14} class="shrink-0 text-text-muted" aria-hidden="true" />
+        <Clock size={104} strokeWidth={1.5} class="pointer-events-none absolute -top-7 -right-6 -z-10 text-text-muted/15" aria-hidden="true" />
       {:else}
-        <CalendarDays size={14} class="shrink-0 text-text-muted" aria-hidden="true" />
+        <CalendarDays size={104} strokeWidth={1.5} class="pointer-events-none absolute -top-7 -right-6 -z-10 text-text-muted/15" aria-hidden="true" />
       {/if}
+    <h3 class="text-sm font-normal text-text-secondary">
       {label}
     </h3>
     <p class="flex min-h-9 flex-wrap items-baseline gap-x-2">
@@ -188,16 +218,17 @@
     {:else}
       <div class="h-2 bg-bg-inset" aria-hidden="true"></div>
     {/if}
-    {#if sampleReset}
-      <p class="text-xs font-medium text-text-secondary">{sampleReset}</p>
-    {:else if window?.resetAt}
-      <p class="text-xs text-text-muted">
-        <span class="block font-medium text-text-secondary">{window.resetAt > now ? 'Reset dalam ' + remaining(window.resetAt) : 'Waktu reset telah lewat'}</span>
-        <time datetime={new Date(window.resetAt).toISOString()}>{dateTime(window.resetAt)}</time>
-      </p>
-    {:else}
-      <p class="text-xs text-text-muted">Waktu reset belum tersedia</p>
-    {/if}
+    </div>
+    <footer class="border-t border-hairline px-3 py-2 text-xs font-medium text-text-secondary tabular-nums sm:px-4" aria-label="Waktu tersisa sampai reset">
+      {#if sampleMinutes !== undefined}
+        {@render resetDuration(sampleMinutes)}
+      {:else if window?.resetAt}
+        {const minutes = $derived(Math.max(0, Math.ceil((window.resetAt - now) / 60_000)))}
+        <time datetime={new Date(window.resetAt).toISOString()}>{@render resetDuration(minutes)}</time>
+      {:else}
+        —
+      {/if}
+    </footer>
   </div>
 {/snippet}
 
@@ -225,14 +256,17 @@
 {/if}
 
 {#if !accounts}
-<main class="grid min-h-dvh place-items-center bg-bg-alt px-4 py-8 sm:px-6">
-  <Card padded={false} class="w-full max-w-md">
-    <div class="p-6 sm:p-8">
-      <div class="mb-6 grid gap-4">
-        <img src={logo} alt="Quotrack" width="44" height="44" class="size-11" />
+<main class="grid min-h-dvh place-items-center bg-bg-alt bg-[radial-gradient(ellipse_at_top,var(--color-brand-light),transparent_55%)] px-4 py-8 sm:px-6">
+  <Card padded={false} class="w-full max-w-md border-t-4! border-t-brand!">
+    <div class="p-6 sm:p-10">
+      <div class="mb-7 grid justify-items-center gap-3 text-center">
+        <img src={logo} alt="" width="52" height="52" class="mb-1 size-13" />
         <h1 class="text-2xl leading-tight sm:text-3xl">
           {data.configured ? 'Masuk ke Quotrack' : 'Konfigurasi Worker'}
         </h1>
+        {#if data.configured}
+          <p class="text-sm text-text-muted">Masukkan kunci akses untuk membuka dashboard kuota Codex.</p>
+        {/if}
       </div>
 
       {#if data.configured}
@@ -330,8 +364,8 @@
             </div>
           {/snippet}
           <div class="grid grid-cols-2 gap-2 sm:gap-3">
-            {@render quota('5 jam', { name: '5 jam', used: sample.sessionUsed, resetAt: null, seconds: null }, 'Reset dalam 2 jam')}
-            {@render quota('1 pekan', { name: '1 pekan', used: sample.weeklyUsed, resetAt: null, seconds: null }, 'Reset dalam 3 hari')}
+            {@render quota('1 pekan', { name: '1 pekan', used: sample.weeklyUsed, resetAt: null, seconds: null }, 72 * 60)}
+            {@render quota('5 jam', { name: '5 jam', used: sample.sessionUsed, resetAt: null, seconds: null }, 2 * 60)}
           </div>
           <section class="mt-6">
             {@render resetBalance(sample.credits)}
@@ -358,23 +392,22 @@
             {#snippet header()}
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="flex min-w-0 flex-[1_1_12rem] items-start gap-3">
-                  <Avatar name={dashboard.label} size="md" tone="neutral" class="shrink-0" aria-hidden="true" />
+                  <Avatar src={dashboard.avatarUrl} name={dashboard.label} size="md" tone="neutral" class="shrink-0" aria-hidden="true" />
                   <div class="min-w-0 space-y-1">
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <h2 class="text-lg leading-tight font-medium wrap-anywhere">{dashboard.label}</h2>
                       {#if dashboard.snapshot?.plan}<Badge tone="neutral">{dashboard.snapshot.plan}</Badge>{/if}
                     </div>
                     <p class="text-xs text-text-secondary wrap-anywhere">{dashboard.email ?? 'Email belum tersedia'}</p>
-                    <p class="text-xs text-text-muted">
-                      {dashboard.snapshot?.checkedAt ? 'Diperbarui ' + dateTime(dashboard.snapshot.checkedAt) : 'Belum ada pembacaan kuota'}
-                    </p>
                   </div>
                 </div>
                 <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
                   <input type="hidden" name="account" value={dashboard.id} />
-                  <Button type="submit" name="action" value="refresh" variant="soft" tone="neutral" size="md" class="w-10 px-0! bg-bg-inset! text-text-secondary! hover:bg-hairline!" aria-label="Perbarui kuota" title="Perbarui kuota" loading={active === dashboard.id + ':refresh'} disabled={!!active}>
+                  <Tooltip placement="bottom" content={dashboard.snapshot?.checkedAt ? 'Terakhir diperbarui ' + dateTime(dashboard.snapshot.checkedAt) : 'Belum ada pembacaan kuota'}>
+                  <Button type="submit" name="action" value="refresh" variant="soft" tone="neutral" size="md" class="w-10 px-0! bg-bg-inset! text-text-secondary! hover:bg-hairline!" aria-label="Perbarui kuota" loading={active === dashboard.id + ':refresh'} disabled={!!active}>
                     {#snippet icon()}<RefreshCw />{/snippet}
                   </Button>
+                  </Tooltip>
                 </form>
               </div>
             {/snippet}
@@ -382,8 +415,8 @@
             {#if dashboard.notice}<Alert class="mb-4" tone="info" role="status">{dashboard.notice}</Alert>{/if}
 
             <div class="grid grid-cols-2 gap-2 sm:gap-3">
-              {@render quota('5 jam', dashboard.snapshot?.session)}
               {@render quota('1 pekan', dashboard.snapshot?.weekly)}
+              {@render quota('5 jam', dashboard.snapshot?.session)}
             </div>
 
             <section class="mt-6 space-y-2">
@@ -420,7 +453,7 @@
                 </form>
                 <Button
                   type="button" variant="ghost" tone="danger" size="sm"
-                  class="min-h-10 text-text-secondary! hover:bg-danger-light! hover:text-danger!"
+                  class="min-h-10 text-danger! hover:bg-danger-light!"
                   aria-label="Keluar dari akun Codex"
                   loading={active === dashboard.id + ':disconnect'} disabled={!!active}
                   onclick={() => {

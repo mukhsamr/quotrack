@@ -1,0 +1,9 @@
+{
+  "name": "quotrack-vite",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "TRACKER", "class_name": "Tracker", "script_name": "quotrack" }]
+  },
+  "vars": { "CODEX_LOOPBACK_LOGIN": "true" }
+}

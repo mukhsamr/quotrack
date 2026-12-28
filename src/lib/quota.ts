@@ -29,3 +29,8 @@ export interface Dashboard {
   lastPing: { time: number; message: string } | null;
   notice: string | null;
 }
+
+export interface AccountDashboard extends Dashboard {
+  id: string;
+  label: string;
+}

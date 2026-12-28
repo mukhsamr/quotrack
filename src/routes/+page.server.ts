@@ -1,8 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import type { Dashboard } from '../lib/quota';
-import { browserClient, oauthCookie, tracker } from '../lib/server/browser-login';
+import { browserClient, isNewAccountId, legacyAccount, loadAccounts, oauthCookie, tracker, updateAccountIndex } from '../lib/server/browser-login';
 
 const cookieName = 'quotrack_session';
 const lifetime = 7 * 24 * 60 * 60;
@@ -16,7 +15,7 @@ function same(left: string, right: string) {
 }
 
 function configured(env?: Env): env is Env {
-  return !!env?.TRACKER && (env.DASHBOARD_SECRET?.length ?? 0) >= 32 &&
+  return !!env?.TRACKER && !!env.DASHBOARD_SECRET?.trim() &&
     /^[a-zA-Z0-9+/]{43}=$/.test(env.TOKEN_KEY ?? '');
 }
 
@@ -29,20 +28,17 @@ function valid(secret: string, cookie?: string) {
 export const load: PageServerLoad = async ({ platform, cookies, setHeaders, url }) => {
   setHeaders({ 'cache-control': 'private, no-store', 'referrer-policy': 'same-origin' });
   const env = platform?.env;
-  if (!configured(env)) return { configured: false, dashboard: null, redeemId: null };
+  if (!configured(env)) return { configured: false, accounts: null };
   if (!valid(env.DASHBOARD_SECRET, cookies.get(cookieName))) {
-    return { configured: true, dashboard: null, redeemId: null };
+    return { configured: true, accounts: null };
   }
-  const response = await tracker(env).fetch('https://tracker.internal/state');
   const oauth = browserClient(env, url.origin);
   return {
     configured: true,
-    dashboard: await response.json<Dashboard>(),
+    accounts: await loadAccounts(env),
     redeemId: crypto.randomUUID(),
     oauthReady: !!oauth,
-    requiresHelper: url.protocol === 'https:' && !!oauth?.redirectUri.startsWith('http:'),
-    loopback: url.hostname === 'localhost' || url.hostname === '127.0.0.1'
-      ? 'http://' + url.hostname + ':1455' : null
+    requiresHelper: url.protocol === 'https:' && !!oauth?.redirectUri.startsWith('http:')
   };
 };
 
@@ -62,23 +58,31 @@ export const actions = {
     });
     redirect(303, '/');
   },
-  logout: ({ cookies }) => {
+  logout: async ({ cookies, request }) => {
+    if ((await request.formData()).get('confirm') !== 'yes') {
+      return fail(400, { error: 'Konfirmasi keluar diperlukan.' });
+    }
     cookies.delete(cookieName, { path: '/' });
     redirect(303, '/');
   },
-  connect: async ({ platform, cookies, url }) => {
+  connect: async ({ platform, cookies, request, url }) => {
     const env = platform?.env;
     if (!configured(env) || !valid(env.DASHBOARD_SECRET, cookies.get(cookieName))) {
       return fail(401, { error: 'Masuk kembali ke Quotrack untuk melanjutkan.' });
     }
     const client = browserClient(env, url.origin);
     if (!client) return fail(503, { error: 'Callback browser Codex belum dikonfigurasi.' });
-    const response = await tracker(env).fetch('https://tracker.internal/action', {
-      method: 'POST', body: JSON.stringify({ action: 'oauth-start', ...client })
+    const label = (await request.formData()).get('label');
+    if (typeof label !== 'string' || !label.trim() || label.trim().length > 80) {
+      return fail(400, { error: 'Isi nama akun dengan maksimal 80 karakter.' });
+    }
+    const accountId = crypto.randomUUID();
+    const response = await tracker(env, accountId).fetch('https://tracker.internal/action', {
+      method: 'POST', body: JSON.stringify({ action: 'oauth-start', label: label.trim(), ...client })
     });
     if (!response.ok) return fail(400, { error: 'Login browser Codex tidak dapat dimulai.' });
     const grant = await response.json<{ url: string; state: string }>();
-    cookies.set(oauthCookie, grant.state, {
+    cookies.set(oauthCookie, grant.state + '.' + accountId, {
       path: '/auth/callback', httpOnly: true, sameSite: 'lax',
       secure: url.protocol === 'https:', maxAge: 900
     });
@@ -90,16 +94,23 @@ export const actions = {
       return fail(401, { error: 'Buka dashboard kembali untuk melanjutkan.' });
     }
     const form = await request.formData();
-    if (!['refresh', 'disconnect', 'enable', 'disable', 'redeem', 'test-ping'].some((action) => action === form.get('action'))) {
+    const action = form.get('action');
+    const accountId = form.get('account');
+    if ((accountId !== legacyAccount && !isNewAccountId(accountId)) ||
+        !['refresh', 'disconnect', 'enable', 'disable', 'redeem', 'test-ping'].some((allowed) => allowed === action)) {
       return fail(400, { error: 'Tindakan tidak tersedia.' });
     }
-    if (form.get('action') === 'redeem' && form.get('confirm') !== 'yes') {
+    if (action === 'redeem' && form.get('confirm') !== 'yes') {
       return fail(400, { error: 'Konfirmasi penggunaan kredit reset diperlukan.' });
     }
-    const response = await tracker(env).fetch('https://tracker.internal/action', {
-      method: 'POST', body: JSON.stringify({ action: form.get('action'), id: form.get('id') })
+    if (action === 'disconnect' && form.get('confirm') !== 'yes') {
+      return fail(400, { error: 'Konfirmasi putus sambungan diperlukan.' });
+    }
+    const response = await tracker(env, accountId).fetch('https://tracker.internal/action', {
+      method: 'POST', body: JSON.stringify({ action, id: form.get('id') })
     });
     if (!response.ok) return fail(400, { error: 'Tindakan gagal diproses.' });
+    if (action === 'disconnect' && accountId !== legacyAccount) await updateAccountIndex(env, accountId, 'DELETE');
     redirect(303, '/');
   }
 } satisfies Actions;

@@ -1,6 +1,6 @@
 # Quotrack
 
-Dashboard pribadi untuk satu akun Codex. SvelteKit berjalan di Cloudflare Workers bersama Static Assets. Satu Durable Object berbasis SQLite menyimpan snapshot dan token terenkripsi serta menjalankan alarm auto-ping. Aplikasi tidak memerlukan D1 atau server lokal yang tetap menyala setelah deploy.
+Dashboard pribadi untuk beberapa akun Codex. SvelteKit berjalan di Cloudflare Workers bersama Static Assets. Setiap akun memakai Durable Object berbasis SQLite sendiri untuk menyimpan snapshot dan token terenkripsi serta menjalankan alarm auto-ping. Aplikasi tidak memerlukan D1 atau server lokal yang tetap menyala setelah deploy.
 
 ## Menjalankan lokal
 
@@ -10,11 +10,13 @@ Gunakan Bun 1.4.2 atau lebih baru. Jalankan `bun install --frozen-lockfile`. Sal
 bun -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-Jalankan `bun run dev` dan buka `http://localhost:1455`. Gunakan `DASHBOARD_SECRET` sebagai kunci masuk dashboard. `TOKEN_KEY` dipakai untuk mengenkripsi token OAuth dan harus dipertahankan selama koneksi akun perlu dipakai. Jika kunci token hilang atau diganti, sambungkan ulang akun.
+Jalankan `bun dev` dan buka `http://localhost:1455`. Vite memuat ulang perubahan Svelte dan CSS tanpa build produksi. Wrangler menjalankan Durable Object Tracker lokal di proses terpisah dan memakai penyimpanan lokal yang sama dengan preview. Untuk menguji build produksi secara lokal, jalankan `bun run build` lalu `bun run preview`.
+
+Gunakan `DASHBOARD_SECRET` sebagai kunci masuk dashboard. `TOKEN_KEY` dipakai untuk mengenkripsi token OAuth dan harus dipertahankan selama koneksi akun perlu dipakai. Jika kunci token hilang atau diganti, sambungkan ulang akun.
 
 ## Menghubungkan Codex
 
-Klik **Masuk dengan Codex** dan pilih **Lanjutkan dengan Google** di OpenAI. Browser akan kembali otomatis lewat callback Codex di port 1455. Setelah koneksi berhasil, dashboard menampilkan sisa kuota, jendela tambahan yang dilaporkan akun, dan waktu reset dalam WIB.
+Buka **Tambah akun Codex**, isi nama akun untuk membedakannya di dashboard, lalu klik **Hubungkan Codex**. Pilih akun yang ingin dihubungkan pada layar OpenAI. Browser akan kembali lewat callback Codex di port 1455. Setiap kartu akun menampilkan sisa kuota, jendela tambahan yang dilaporkan akun, dan waktu reset dalam WIB.
 
 Bank reset menampilkan saldo serta rincian jika tersedia. Tombol penukaran membutuhkan konfirmasi eksplisit. Auto-ping mati pada awalnya. Saat diaktifkan, alarm dijadwalkan berdasarkan reset sesi 5 jam dan menjalankan maksimal satu percobaan ping per waktu reset. Jika Codex belum membuka kuota, Worker memeriksa kembali setelah 15 menit. Jika sesi baru sudah dimulai, Worker menjadwalkan ulang tanpa ping. Satu ping yang diterima Codex menggunakan kuota.
 

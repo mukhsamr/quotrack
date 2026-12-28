@@ -1,0 +1,9 @@
+{
+  "name": "quotrack",
+  "main": "src/tracker.dev.ts",
+  "compatibility_date": "2026-12-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": { "bindings": [{ "name": "TRACKER", "class_name": "Tracker" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tracker"] }],
+  "vars": { "CODEX_PING_MODEL": "gpt-5.5" }
+}

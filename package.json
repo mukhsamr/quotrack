@@ -8,7 +8,7 @@
     "#lib/*": "./src/lib/*"
   },
   "scripts": {
-    "dev": "bun run build && wrangler dev --port 1455",
+    "dev": "concurrently --kill-others --names tracker,vite \"wrangler dev --config wrangler.tracker-dev.jsonc --port 1456 --inspector-port 0\" \"vite dev --host localhost --port 1455 --strictPort\"",
     "build": "vite build",
     "preview": "wrangler dev --port 1455",
     "prepare": "svelte-kit sync || echo ''",
@@ -21,8 +21,11 @@
     "@sveltejs/adapter-cloudflare": "^7.2.10",
     "@sveltejs/kit": "^2.70.4",
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@tailwindcss/vite": "^4.3.5",
+    "concurrently": "^10.1.0",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.8",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",
     "wrangler": "^4.177.0"
@@ -33,5 +36,9 @@
       "onFail": "error",
       "name": "bun"
     }
+  },
+  "dependencies": {
+    "@lucide/svelte": "^1.96.0",
+    "@nqmcreative/ui-matte": "^0.1.0"
   }
 }

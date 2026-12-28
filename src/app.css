@@ -1,0 +1,20 @@
+@import 'tailwindcss';
+@import '@nqmcreative/ui-matte/theme.css';
+@import '@nqmcreative/ui-matte/fonts.css';
+
+@source '../node_modules/@nqmcreative/ui-matte/dist/styles/matte';
+@source '../node_modules/@nqmcreative/ui-matte/dist/core';
+
+@layer base {
+  body {
+    @apply bg-bg font-sans text-[15px] leading-relaxed text-text;
+  }
+
+  h1, h2 {
+    @apply font-heading font-semibold tracking-tight;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand;
+  }
+}

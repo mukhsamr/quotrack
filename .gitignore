@@ -35,10 +35,5 @@ vite.config.ts.timestamp-*
 /diagnostics/
 
 # Stray local directories
-/.dev.vars.exampl/
-/README.m/
-/svelte.config.j/
-/tsconfig.jso/
-/vite.config.t/
 /wrangler.build.json/
 /wrangler.json/

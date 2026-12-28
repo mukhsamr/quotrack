@@ -1,17 +1,37 @@
 <script lang="ts">
+  import {
+    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, EmptyState, Field, Input, Progress, Switch, ThemeToggle,
+    applyTheme, storedTheme
+  } from '@nqmcreative/ui-matte';
+  import Activity from '@lucide/svelte/icons/activity';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Link2 from '@lucide/svelte/icons/link-2';
+  import Plus from '@lucide/svelte/icons/plus';
+  import LogOut from '@lucide/svelte/icons/log-out';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Unplug from '@lucide/svelte/icons/unplug';
+  import Wallet from '@lucide/svelte/icons/wallet';
+  import { onMount } from 'svelte';
   import { fromAction } from 'svelte/attachments';
   import { enhance } from '$app/forms';
   import type { SubmitFunction } from '@sveltejs/kit';
   import type { ActionData, PageData } from './$types';
+  import type { QuotaWindow } from '../lib/quota';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
-  let dashboard = $derived(data.dashboard);
+  let accounts = $derived(data.accounts);
   let active = $state<string | null>(null);
   let now = $state(Date.now());
+  let confirmation = $state<{ action: 'logout' } | { action: 'disconnect'; id: string; label: string } | null>(null);
+  let confirmationOpen = $state(false);
+  let confirmationForm = $state<HTMLFormElement>();
+
+  onMount(() => { applyTheme(storedTheme()); });
 
   const submit: SubmitFunction<Record<string, unknown> | undefined, Record<string, unknown> | undefined> = ({ formData, cancel }) => {
     if (active) { cancel(); return; }
-    active = String(formData.get('action') ?? 'login');
+    const action = formData.get('action');
+    active = action ? formData.get('account') + ':' + action : 'login';
     return async ({ update }) => {
       try { await update(); } finally { active = null; }
     };
@@ -22,12 +42,20 @@
     return () => clearInterval(timer);
   });
 
-  const formatter = new Intl.DateTimeFormat('id-ID', {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta'
+  const dateFormatter = new Intl.DateTimeFormat('id-ID', {
+    weekday: 'long', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta'
+  });
+
+  const timeFormatter = new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta'
   });
 
   function date(timestamp: number | null) {
-    return timestamp ? formatter.format(timestamp) + ' WIB' : 'Belum tersedia';
+    return timestamp ? dateFormatter.format(timestamp) : 'Belum tersedia';
+  }
+
+  function dateTime(timestamp: number) {
+    return date(timestamp) + ' · ' + timeFormatter.format(timestamp) + ' WIB';
   }
 
   function remaining(timestamp: number) {
@@ -38,168 +66,280 @@
   }
 </script>
 
+
 <svelte:head>
   <title>Quotrack · Kuota Codex</title>
   <meta name="description" content="Pantau penggunaan dan waktu reset kuota Codex." />
 </svelte:head>
 
-<main>
-  <header>
-    <a class="brand" href="/" aria-label="Quotrack"><span class="mark" aria-hidden="true">Q</span> Quotrack</a>
-    {#if dashboard}
-      <form method="POST" action="?/logout"><button class="quiet">Keluar dari dashboard</button></form>
-    {/if}
-  </header>
-
-  {#if form?.error}<p class="notice" role="alert">{form.error}</p>{/if}
-  {#if dashboard?.notice}<p class="notice" role="status">{dashboard.notice}</p>{/if}
-
-  {#if !data.configured}
-    <section class="panel entrance">
-      <h1>Konfigurasi Worker</h1>
-      <p>Isi secret DASHBOARD_SECRET dan TOKEN_KEY untuk membuka dashboard.</p>
-    </section>
-  {:else if !dashboard}
-    <section class="panel entrance">
-      <h1>Masuk ke Quotrack</h1>
-      <form method="POST" action="?/login" {@attach fromAction(enhance, () => submit)}>
-        <label for="secret">Kunci akses dashboard</label>
-        <input id="secret" name="secret" type="password" autocomplete="current-password" required />
-        <button class="primary" disabled={!!active}>{active ? 'Memeriksa…' : 'Masuk'}</button>
-      </form>
-    </section>
-  {:else if !dashboard.connected}
-    <section class="panel entrance">
-      <h1>Hubungkan Codex</h1>
-      <p>Masuk ke OpenAI dan pilih Lanjutkan dengan Google untuk menghubungkan akun ChatGPT Anda.</p>
-      {#if data.oauthReady}
-        {#if data.requiresHelper}<p class="muted">Pastikan helper login Quotrack berjalan di komputer ini.</p>{/if}
-        <form method="POST" action="?/connect">
-          <button class="primary">Masuk dengan Codex</button>
-        </form>
-      {:else if data.loopback}
-        <a class="button primary" href={data.loopback}>Buka Quotrack untuk login Codex</a>
+{#snippet quota(label: string, window: QuotaWindow | null | undefined)}
+  <div class="grid gap-2">
+    <div class="flex items-baseline justify-between gap-2">
+      <h3 class="font-heading text-sm font-semibold">{label}</h3>
+      {#if window}
+        <span class="font-mono text-sm font-medium text-brand">{Number((100 - window.used).toFixed(1))}% tersisa</span>
       {:else}
-        <p class="muted">Callback browser Codex belum dikonfigurasi pada Worker ini.</p>
+        <span class="text-sm text-text-muted">Belum tersedia</span>
       {/if}
-    </section>
-  {:else}
-    <div class="heading">
-      <div>
-        <div class="status"><span></span> Codex terhubung{dashboard.snapshot?.plan ? ' · ' + dashboard.snapshot.plan : ''}</div>
-        <h1>Kuota Codex</h1>
-        <p class="muted">Terakhir diperbarui {date(dashboard.snapshot?.checkedAt ?? null)}</p>
-      </div>
-      <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
-        <button name="action" value="refresh" disabled={!!active}>{active === 'refresh' ? 'Memperbarui…' : 'Perbarui kuota'}</button>
-      </form>
     </div>
-
-    {#if dashboard.snapshot?.windows.length}
-      <div class="grid">
-        {#each dashboard.snapshot.windows as window}
-          <section class="panel quota">
-            <h2>{window.name}</h2>
-            <div class="amount">{Number((100 - window.used).toFixed(1))}<span>% tersisa</span></div>
-            <meter min="0" max="100" value={100 - window.used} aria-label={'Sisa ' + window.name}></meter>
-            <p class="muted">Reset {date(window.resetAt)}</p>
-            {#if window.resetAt}<p>{window.resetAt > now ? 'Dalam ' + remaining(window.resetAt) : 'Waktu reset telah lewat'}</p>{/if}
-          </section>
-        {/each}
-      </div>
+    {#if window}
+      <Progress value={100 - window.used} label={'Sisa kuota ' + label} class="[&>div:first-child]:sr-only" />
     {:else}
-      <p class="notice">Data kuota belum tersedia. Gunakan tombol Perbarui kuota untuk memeriksa lagi.</p>
+      <div class="h-2 bg-bg-inset" aria-hidden="true"></div>
     {/if}
+    {#if window?.resetAt}
+      <p class="text-xs text-text-muted">
+        Reset <time datetime={new Date(window.resetAt).toISOString()}>{dateTime(window.resetAt)}</time>
+        <span class="block">{window.resetAt > now ? 'Dalam ' + remaining(window.resetAt) : 'Waktu reset telah lewat'}</span>
+      </p>
+    {:else}
+      <p class="text-xs text-text-muted">Waktu reset belum tersedia</p>
+    {/if}
+  </div>
+{/snippet}
 
-    <div class="grid lower">
-      <section class="panel">
-        <h2>Bank reset</h2>
-        <div class="amount">{dashboard.bank?.balance ?? '—'}<span>kredit tersedia</span></div>
-        {#if dashboard.bank?.credits.length}
-          <ul>
-            {#each dashboard.bank.credits as credit}
-              <li>{credit.status} · kedaluwarsa {date(credit.expiresAt)}</li>
-            {/each}
-          </ul>
-        {:else if !dashboard.bank?.detailsAvailable}
-          <p class="muted">Rincian kredit belum tersedia.</p>
-        {/if}
-        {#if (dashboard.bank?.balance ?? 0) > 0}
-          <details>
-            <summary>Gunakan kredit reset</summary>
-            <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
-              <input type="hidden" name="id" value={data.redeemId} />
-              <label class="confirm"><input type="checkbox" name="confirm" value="yes" required /> Saya setuju memakai satu kredit untuk mereset kuota.</label>
-              <button name="action" value="redeem" disabled={!!active}>Konfirmasi penggunaan kredit</button>
-            </form>
-          </details>
-        {/if}
-      </section>
-      <section class="panel">
-        <div class="panel-title"><h2>Auto-ping</h2><span class={["pill", { on: dashboard.enabled }]}>{dashboard.enabled ? 'Aktif' : 'Nonaktif'}</span></div>
-        <p>Kirim satu permintaan singkat setelah reset sesi 5 jam untuk memulai sesi berikutnya. Permintaan ini memakai kuota Codex.</p>
-        {#if dashboard.enabled}
-          <p class="muted">{dashboard.nextPing ? 'Pemeriksaan berikutnya ' + date(dashboard.nextPing) : 'Menunggu jadwal'}</p>
-        {/if}
-        {#if dashboard.lastPing}<p class="muted">{dashboard.lastPing.message} {date(dashboard.lastPing.time)}</p>{/if}
-        <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
-          <button name="action" value={dashboard.enabled ? 'disable' : 'enable'} disabled={!!active}>
-            {dashboard.enabled ? 'Matikan auto-ping' : 'Aktifkan auto-ping'}
-          </button>
-          {#if dashboard.enabled}
-            <button name="action" value="test-ping" disabled={!!active}>Uji auto-ping sekarang</button>
-          {/if}
-        </form>
-      </section>
+{#if accounts}
+<header class="border-b border-hairline bg-bg-alt">
+  <div class="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <a href="/" class="inline-flex items-center gap-3 font-heading text-lg font-semibold">
+      <span class="grid size-9 place-items-center bg-brand text-text-inverse">
+        <Activity size={19} aria-hidden="true" />
+      </span>
+      Quotrack
+    </a>
+
+    <div class="flex items-center gap-2">
+      <ThemeToggle />
+      <Button
+        type="button" variant="ghost" tone="neutral" size="sm" aria-label="Keluar dari dashboard"
+        disabled={!!active}
+        onclick={() => { confirmation = { action: 'logout' }; confirmationOpen = true; }}
+      >
+        {#snippet icon()}<LogOut />{/snippet}
+        Keluar
+      </Button>
     </div>
+  </div>
+</header>
+{/if}
 
-    <footer>
-      <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
-        <button name="action" value="disconnect" class="quiet" disabled={!!active}>Putuskan sambungan Codex</button>
+{#if !accounts}
+<main class="grid min-h-dvh place-items-center bg-bg-alt px-4 py-8 sm:px-6">
+  <Card padded={false} class="w-full max-w-md">
+    <div class="p-6 sm:p-10">
+      <div class="mb-8 grid justify-items-center gap-4 text-center">
+        <span class="grid size-12 place-items-center bg-brand text-text-inverse">
+          <Activity size={24} aria-hidden="true" />
+        </span>
+        <h1 class="text-2xl leading-tight sm:text-3xl">
+          {data.configured ? 'Masuk ke Quotrack' : 'Konfigurasi Worker'}
+        </h1>
+      </div>
+
+      {#if data.configured}
+        <form class="grid gap-5" method="POST" action="?/login" {@attach fromAction(enhance, () => submit)}>
+          {#if form?.error}<Alert tone="danger">{form.error}</Alert>{/if}
+          <Field for="secret" label="Kunci akses dashboard">
+            <Input id="secret" name="secret" type="password" autocomplete="current-password" size="lg" required />
+          </Field>
+          <Button type="submit" size="lg" loading={active === 'login'} disabled={!!active} block>
+            Masuk
+          </Button>
+        </form>
+      {:else}
+        <p class="text-text-secondary">
+          Worker memerlukan binding <code class="font-mono text-sm">TRACKER</code>,
+          <code class="font-mono text-sm">DASHBOARD_SECRET</code> yang terisi,
+          dan <code class="font-mono text-sm">TOKEN_KEY</code> dalam format Base64 untuk kunci 32 byte.
+        </p>
+      {/if}
+    </div>
+  </Card>
+</main>
+{:else}
+<main class="mx-auto max-w-6xl px-4 pt-8 pb-12 sm:px-6 sm:pt-12">
+  <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div class="space-y-2">
+      <h1 class="text-4xl leading-tight sm:text-5xl">Kuota Codex</h1>
+      <p class="text-sm text-text-muted">{accounts.length} akun terhubung</p>
+    </div>
+  </div>
+
+  {#if form?.error}<Alert class="mb-6" tone="danger">{form.error}</Alert>{/if}
+
+  {#if data.oauthReady}
+    <details class="group mb-6 border border-hairline bg-bg-alt" open={accounts.length === 0}>
+      <summary class="flex min-h-12 cursor-pointer list-none items-center gap-2 px-4 font-medium text-brand">
+        <Plus size={18} aria-hidden="true" />
+        Tambah akun Codex
+        <ChevronDown size={16} aria-hidden="true" class="ml-auto motion-safe:transition-transform group-open:rotate-180" />
+      </summary>
+      <form class="grid gap-4 border-t border-hairline p-4 sm:flex sm:items-end" method="POST" action="?/connect">
+        <Field class="w-full sm:max-w-xs" for="account-label" label="Nama akun">
+          <Input id="account-label" name="label" maxlength={80} placeholder="Contoh: Akun kerja" required />
+        </Field>
+        <Button type="submit">
+          {#snippet icon()}<Link2 />{/snippet}
+          Hubungkan Codex
+        </Button>
       </form>
-    </footer>
+      {#if data.requiresHelper}
+        <p class="px-4 pb-4 text-sm text-text-muted">Pastikan helper login Quotrack berjalan di komputer ini.</p>
+      {/if}
+    </details>
+  {:else}
+    <Alert class="mb-6" tone="warning">Callback browser Codex belum dikonfigurasi pada Worker ini.</Alert>
+  {/if}
+
+  {#if accounts.length === 0}
+    <EmptyState title="Belum ada akun Codex" description="Hubungkan akun untuk melihat kuotanya.">
+      {#snippet icon()}<Activity />{/snippet}
+    </EmptyState>
+  {:else}
+    <ul class="grid gap-4 md:grid-cols-2" aria-label="Akun Codex">
+      {#each accounts as dashboard (dashboard.id)}
+        <li class="min-w-0">
+          <Card class="h-full">
+            {#snippet header()}
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="flex min-w-0 flex-1 items-start gap-3">
+                  <Avatar name={dashboard.label} size="lg" class="shrink-0" aria-hidden="true" />
+                  <div class="min-w-0 space-y-1">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <h2 class="text-xl wrap-anywhere">{dashboard.label}</h2>
+                      {#if dashboard.snapshot?.plan}<Badge tone="neutral">{dashboard.snapshot.plan}</Badge>{/if}
+                    </div>
+                    <p class="text-xs text-text-muted">
+                      {dashboard.snapshot?.checkedAt ? 'Diperbarui ' + dateTime(dashboard.snapshot.checkedAt) : 'Belum ada pembacaan kuota'}
+                    </p>
+                  </div>
+                </div>
+                <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
+                  <input type="hidden" name="account" value={dashboard.id} />
+                  <Button type="submit" name="action" value="refresh" variant="outline" size="sm" loading={active === dashboard.id + ':refresh'} disabled={!!active}>
+                    {#snippet icon()}<RefreshCw />{/snippet}
+                    Perbarui kuota
+                  </Button>
+                </form>
+              </div>
+            {/snippet}
+
+            {#if dashboard.notice}<Alert class="mb-4" tone="info" role="status">{dashboard.notice}</Alert>{/if}
+
+            <div class="grid gap-4 border border-hairline bg-bg-alt p-4">
+              {@render quota('5 jam', dashboard.snapshot?.session)}
+              <div class="border-t border-hairline pt-4">
+                {@render quota('1 pekan', dashboard.snapshot?.weekly)}
+              </div>
+            </div>
+
+            <section class="mt-5 space-y-3 border-t border-hairline pt-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="flex items-center gap-2 font-heading text-sm font-semibold">
+                  <Wallet size={16} aria-hidden="true" /> Bank reset
+                </h3>
+                <span class="text-sm text-text-secondary">
+                  <span class="font-mono font-medium">{dashboard.bank?.balance ?? '—'}</span> kredit tersedia
+                </span>
+              </div>
+              {#if dashboard.bank?.credits.length}
+                <ul class="divide-y divide-hairline border-y border-hairline text-sm">
+                  {#each dashboard.bank.credits as credit}
+                    <li class="grid gap-1 py-2">
+                      <span class="font-medium">{credit.status}</span>
+                      {#if credit.grantedAt}
+                        <span class="text-xs text-text-muted">
+                          Diterima <time datetime={new Date(credit.grantedAt).toISOString()}>{date(credit.grantedAt)}</time>
+                        </span>
+                      {/if}
+                      <span class="text-xs text-text-muted">
+                        Kedaluwarsa
+                        {#if credit.expiresAt}
+                          <time datetime={new Date(credit.expiresAt).toISOString()}>{date(credit.expiresAt)}</time>
+                        {:else}
+                          {date(null)}
+                        {/if}
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="text-xs text-text-muted">
+                  {dashboard.bank?.detailsAvailable ? 'Belum ada kredit reset.' : 'Rincian kredit belum tersedia.'}
+                </p>
+              {/if}
+
+              {#if (dashboard.bank?.balance ?? 0) > 0}
+                <details class="group">
+                  <summary class="flex min-h-9 cursor-pointer list-none items-center gap-2 text-sm font-medium text-brand">
+                    Gunakan kredit reset
+                    <ChevronDown size={16} aria-hidden="true" class="motion-safe:transition-transform group-open:rotate-180" />
+                  </summary>
+                  <form class="mt-2 grid justify-items-start gap-3" method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
+                    <input type="hidden" name="account" value={dashboard.id} />
+                    <input type="hidden" name="id" value={data.redeemId} />
+                    <Checkbox name="confirm" value="yes" required label="Saya setuju memakai satu kredit untuk mereset kuota." />
+                    <Button type="submit" name="action" value="redeem" size="sm" loading={active === dashboard.id + ':redeem'} disabled={!!active}>
+                      Konfirmasi penggunaan kredit
+                    </Button>
+                  </form>
+                </details>
+              {/if}
+            </section>
+
+            {#snippet footer()}
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <Button
+                  type="button" variant="solid" tone="danger" size="sm"
+                  loading={active === dashboard.id + ':disconnect'} disabled={!!active}
+                  onclick={() => {
+                    confirmation = { action: 'disconnect', id: dashboard.id, label: dashboard.label };
+                    confirmationOpen = true;
+                  }}
+                >
+                  {#snippet icon()}<Unplug />{/snippet}
+                  Putuskan sambungan Codex
+                </Button>
+                <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
+                  <input type="hidden" name="account" value={dashboard.id} />
+                  <!-- Reflect the server-confirmed setting after submission. -->
+                  <Switch
+                    type="submit" name="action" value={dashboard.enabled ? 'disable' : 'enable'}
+                    bind:checked={() => dashboard.enabled, () => {}}
+                    label="Auto-ping" size="sm" disabled={!!active}
+                  />
+                </form>
+              </div>
+            {/snippet}
+          </Card>
+        </li>
+      {/each}
+    </ul>
   {/if}
 </main>
+{/if}
 
-<style>
-  :global(*) { box-sizing: border-box; }
-  :global(body) { margin: 0; color: #e8edea; background: #101614; font: 16px/1.55 system-ui, sans-serif; color-scheme: dark; }
-  main { max-width: 1040px; margin: auto; padding: 0 28px 36px; }
-  header, .heading, .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-  header { padding: 23px 0; border-bottom: 1px solid #35413b; margin-bottom: 36px; }
-  .brand { display: inline-flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; font-weight: 700; }
-  .mark { background: #a6e5b4; color: #172a1c; border-radius: 9px; width: 32px; display: grid; place-items: center; aspect-ratio: 1; }
-  h1, h2, p { margin: 0; }
-  h1 { font-size: clamp(2.2rem, 7vw, 3.7rem); letter-spacing: -.055em; line-height: 1.04; margin: 7px 0 14px; }
-  h2 { font-size: 1.15rem; }
-  p + p, form, details, ul { margin-top: 13px; }
-  header form, .heading form { margin: 0; }
-  .muted { color: #abbab1; font-size: .9rem; }
-  .status { color: #a6e5b4; font-size: .9rem; display: flex; align-items: center; gap: 8px; }
-  .status span { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 16px; margin: 23px 0; }
-  .panel { border: 1px solid #35413b; background: #19221e; border-radius: 16px; padding: 22px; }
-  .entrance { max-width: 560px; margin: 80px auto 0; padding: clamp(22px, 5vw, 40px); }
-  .entrance h1 { font-size: clamp(2rem, 7vw, 3rem); }
-  .notice { background: #283626; border: 1px solid #465c44; padding: 12px 16px; border-radius: 10px; margin: 18px 0; }
-  .amount { font-size: 2.7rem; font-weight: 650; letter-spacing: -.05em; color: #b8f0c3; }
-  .amount span { font-size: .93rem; color: #abbab1; letter-spacing: 0; margin-left: 8px; font-weight: 500; }
-  meter { display: block; width: 100%; height: 14px; margin: 4px 0 12px; accent-color: #a6e5b4; }
-  meter::-webkit-meter-bar { background: #303e35; border: 0; }
-  meter::-webkit-meter-optimum-value { background: #a6e5b4; }
-  .panel-title { margin-bottom: 9px; }
-  .pill { font-size: .8rem; background: #2b372f; border-radius: 30px; padding: 3px 10px; }
-  .pill.on { background: #2c4935; color: #c9f1d1; }
-  label { display: block; }
-  input[type='password'] { background: #111915; border: 1px solid #526459; border-radius: 8px; padding: 10px; width: 100%; margin: 5px 0 12px; font: inherit; }
-  .button { display: inline-block; margin: 12px 6px 0 0; text-decoration: none; }
-  button, .button { border: 1px solid #506256; border-radius: 8px; padding: 9px 13px; background: #26352c; color: inherit; font: inherit; cursor: pointer; }
-  button:hover, .button:hover { filter: brightness(1.16); }
-  button:disabled { opacity: .55; cursor: wait; }
-  .primary { background: #a6e5b4; border-color: #a6e5b4; color: #16251b; font-weight: 650; }
-  .quiet { border: 0; background: transparent; padding-inline: 0; color: #abbab1; }
-  summary { cursor: pointer; }
-  .confirm { margin-bottom: 10px; }
-  footer { border-top: 1px solid #35413b; }
-  @media (max-width: 520px) { main { padding-inline: 16px; } .entrance { margin-top: 38px; } }
-</style>
+{#if confirmation && accounts}
+  <form
+    hidden method="POST" action={confirmation.action === 'logout' ? '?/logout' : '?/tracker'}
+    bind:this={confirmationForm} {@attach fromAction(enhance, () => submit)}
+  >
+    <input type="hidden" name="action" value={confirmation.action} />
+    <input type="hidden" name="confirm" value="yes" />
+    {#if confirmation.action === 'disconnect'}
+      <input type="hidden" name="account" value={confirmation.id} />
+    {/if}
+  </form>
+
+  <ConfirmDialog
+    bind:open={confirmationOpen}
+    title={confirmation.action === 'logout' ? 'Keluar dari Quotrack?' : 'Putuskan sambungan Codex?'}
+    description={confirmation.action === 'logout'
+      ? 'Anda perlu memasukkan kunci akses untuk membuka dashboard kembali.'
+      : `Sambungan dan data kuota untuk akun ${confirmation.label} akan dihapus.`}
+    tone={confirmation.action === 'logout' ? 'neutral' : 'danger'}
+    confirmLabel={confirmation.action === 'logout' ? 'Keluar' : 'Putuskan sambungan'}
+    cancelLabel="Batal"
+    onconfirm={() => confirmationForm?.requestSubmit()}
+  />
+{/if}

@@ -1,4 +1,5 @@
 import type { Dashboard, Snapshot } from '../quota';
+import { isNewAccountId } from './browser-login';
 import {
   CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens,
   type Tokens
@@ -7,6 +8,7 @@ import {
 const minute = 60_000;
 const fallback = 15 * minute;
 type State = Omit<Dashboard, 'connected'> & {
+  label?: string;
   testPing?: boolean;
   oauth?: Awaited<ReturnType<typeof browserAuthorization>>;
   sealed?: { iv: number[]; data: ArrayBuffer };
@@ -159,11 +161,27 @@ export class Tracker {
 
   fetch(request: Request) {
     return this.serialize(async () => {
+      const path = new URL(request.url).pathname;
+      if (path === '/accounts' && request.method === 'GET') {
+        const entries = await this.ctx.storage.list({ prefix: 'member:' });
+        return Response.json([...entries.keys()].map((key) => key.slice('member:'.length)));
+      }
+      if (path.startsWith('/accounts/')) {
+        const id = path.slice('/accounts/'.length);
+        if (!isNewAccountId(id)) return new Response(null, { status: 400 });
+        if (request.method === 'PUT') await this.ctx.storage.put('member:' + id, true);
+        else if (request.method === 'DELETE') await this.ctx.storage.delete('member:' + id);
+        else return new Response(null, { status: 405 });
+        return new Response(null, { status: 204 });
+      }
       const state = await this.load();
-      if (request.method === 'GET') return Response.json(this.view(state));
-      const { action, id, state: callbackState, code, redirectUri, clientId } = await request.json<{
-        action: string; id?: string; state?: string; code?: string | null; redirectUri?: string; clientId?: string;
+      if (request.method === 'GET') return Response.json({ ...this.view(state), label: state.label });
+      const { action, id, label, state: callbackState, code, redirectUri, clientId } = await request.json<{
+        action: string; id?: string; label?: string; state?: string; code?: string | null; redirectUri?: string; clientId?: string;
       }>();
+      if (!state.sealed && action !== 'oauth-start' && action !== 'oauth-complete') {
+        return new Response(null, { status: 404 });
+      }
       let failure: string | null = null;
       try {
         switch (action) {
@@ -172,6 +190,7 @@ export class Tracker {
             await this.key();
             const oauth = await browserAuthorization(redirectUri, clientId);
             state.oauth = oauth;
+            state.label = label;
             state.notice = null;
             await this.save(state);
             return Response.json({ url: oauth.url, state: oauth.state });

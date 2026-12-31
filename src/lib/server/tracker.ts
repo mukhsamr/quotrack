@@ -379,7 +379,7 @@ export class Tracker {
           } else {
             console.info('quotrack.auto_ping.deferred', { target });
             state.lastPing = { time: Date.now(), message: 'Ditunda karena kuota belum tersedia.' };
-            state.nextPing = Date.now() + fallback;
+            state.nextPing = Date.now() + minute;
             await this.ctx.storage.setAlarm(state.nextPing);
             await this.save(state);
             return;
@@ -393,7 +393,7 @@ export class Tracker {
           state.lastAttempt = target;
           state.rejectedPingRequest = this.pingRequestId();
         } else if (state.enabled) {
-          state.nextPing = Date.now() + fallback;
+          state.nextPing = Date.now() + minute;
           await this.ctx.storage.setAlarm(state.nextPing);
           await this.save(state);
           return;

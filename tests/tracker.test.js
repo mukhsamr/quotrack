@@ -58,7 +58,8 @@ test('a blocked unused window keeps the reset pending for retry', async () => {
   expect(sends).toHaveLength(0);
   expect(state().lastAttempt).toBeNull();
   expect(state().target).toBe(target);
-  expect(state().nextPing).toBeGreaterThanOrEqual(started + 15 * 60_000);
+  expect(state().nextPing).toBeGreaterThanOrEqual(started + 60_000);
+  expect(state().nextPing).toBeLessThanOrEqual(Date.now() + 60_000);
 });
 
 test('a transient ping failure keeps the same reset pending until a retry succeeds', async () => {
@@ -69,7 +70,8 @@ test('a transient ping failure keeps the same reset pending until a retry succee
 
   expect(state().target).toBe(target);
   expect(state().lastAttempt).toBeNull();
-  expect(state().nextPing).toBeGreaterThanOrEqual(started + 15 * 60_000);
+  expect(state().nextPing).toBeGreaterThanOrEqual(started + 60_000);
+  expect(state().nextPing).toBeLessThanOrEqual(Date.now() + 60_000);
 
   tracker.authenticated = async () => {};
   await tracker.alarm();

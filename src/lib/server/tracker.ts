@@ -8,6 +8,7 @@ import {
 
 const minute = 60_000;
 const fallback = 15 * minute;
+const pingRequestVersion = 2;
 
 function hasPingQuota(snapshot: Snapshot) {
   return !snapshot.blocked && snapshot.allowed !== false &&
@@ -21,6 +22,7 @@ type State = Omit<Dashboard, 'connected'> & {
   sealed?: { iv: number[]; data: ArrayBuffer };
   target: number | null;
   lastAttempt: number | null;
+  rejectedPingRequest?: string;
 
 };
 
@@ -141,8 +143,10 @@ export class Tracker {
 
   private async schedule(state: State, preservePending = false) {
     const snapshot = state.snapshot;
+    const rejectedOldRequest = state.lastPing?.message === 'Auto-ping gagal (HTTP 400).' &&
+      state.rejectedPingRequest !== this.pingRequestId();
     if (state.enabled && state.sealed && !state.testPing && snapshot &&
-        state.lastPing?.message === 'Sesi baru sudah aktif.' &&
+        (state.lastPing?.message === 'Sesi baru sudah aktif.' || rejectedOldRequest) &&
         sessionAwaitingUse(snapshot.session, snapshot.checkedAt)) {
       const now = Date.now();
       state.target = Math.max(now, (state.lastAttempt ?? 0) + 1);
@@ -189,6 +193,10 @@ export class Tracker {
       await this.ctx.storage.setAlarm(state.nextPing);
     }
     await this.save(state);
+  }
+
+  private pingRequestId() {
+    return `${this.env.CODEX_PING_MODEL}:${pingRequestVersion}`;
   }
 
   private view(state: State): Dashboard {
@@ -334,8 +342,10 @@ export class Tracker {
             state.notice = 'Uji auto-ping dilewati karena kuota belum tersedia.';
           } else {
             await this.authenticated(state, (tokens) => pingCodex(tokens, this.env.CODEX_PING_MODEL));
+            console.info('quotrack.auto_ping.test_completed');
             state.notice = 'Uji auto-ping selesai.';
             await this.save(state);
+            state.snapshot = await this.readUsage(state);
           }
         } catch (error) {
           state.notice = message(error);
@@ -344,6 +354,7 @@ export class Tracker {
         return;
       }
       const target = state.target;
+      let sending = false;
       console.info('quotrack.auto_ping.alarm', { target });
       try {
         state.snapshot = await this.readUsage(state);
@@ -355,16 +366,16 @@ export class Tracker {
           const alreadyStarted = !!session && session.used > 0 && (session.resetAt ?? 0) > target;
           if (alreadyStarted || hasPingQuota(current)) {
             console.info('quotrack.auto_ping.decision', { target, outcome: alreadyStarted ? 'session_active' : 'sending' });
-            state.lastAttempt = target;
-            state.lastPing = { time: Date.now(), message: alreadyStarted ? 'Sesi baru sudah aktif.' : 'Permintaan dikirim ke Codex.' };
-            await this.save(state);
             if (!alreadyStarted) {
+              sending = true;
               await this.authenticated(state, (tokens) => pingCodex(tokens, this.env.CODEX_PING_MODEL));
+              sending = false;
               console.info('quotrack.auto_ping.completed', { target });
-              state.lastPing = { time: Date.now(), message: 'Auto-ping selesai.' };
-              await this.save(state);
-              state.snapshot = await this.readUsage(state);
             }
+            state.lastAttempt = target;
+            state.lastPing = { time: Date.now(), message: alreadyStarted ? 'Sesi baru sudah aktif.' : 'Auto-ping selesai.' };
+            await this.save(state);
+            if (!alreadyStarted) state.snapshot = await this.readUsage(state);
           } else {
             console.info('quotrack.auto_ping.deferred', { target });
             state.lastPing = { time: Date.now(), message: 'Ditunda karena kuota belum tersedia.' };
@@ -377,8 +388,10 @@ export class Tracker {
       } catch (error) {
         console.warn('quotrack.auto_ping.failed', { target, status: error instanceof CodexError ? error.status : undefined });
         state.notice = error instanceof Error && error.message.startsWith('Sesi Codex') ? error.message : message(error);
-        if (target && state.lastAttempt === target && state.lastPing?.message === 'Permintaan dikirim ke Codex.') {
-          state.lastPing = { time: Date.now(), message: state.notice };
+        if (sending) state.lastPing = { time: Date.now(), message: state.notice };
+        if (sending && error instanceof CodexError && error.status === 400) {
+          state.lastAttempt = target;
+          state.rejectedPingRequest = this.pingRequestId();
         } else if (state.enabled) {
           state.nextPing = Date.now() + fallback;
           await this.ctx.storage.setAlarm(state.nextPing);

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Tracker } from '../src/lib/server/tracker';
+import { CodexError } from '../src/lib/server/codex';
 
 function resetAlarm(session, quota = {}, stored = {}) {
   const target = Date.now() - 1000;
@@ -58,6 +59,22 @@ test('a blocked unused window keeps the reset pending for retry', async () => {
   expect(state().lastAttempt).toBeNull();
   expect(state().target).toBe(target);
   expect(state().nextPing).toBeGreaterThanOrEqual(started + 15 * 60_000);
+});
+
+test('a transient ping failure keeps the same reset pending until a retry succeeds', async () => {
+  const { tracker, target, state } = resetAlarm({ used: 0 });
+  tracker.authenticated = async () => { throw new CodexError(503, 'Auto-ping'); };
+  const started = Date.now();
+  await tracker.alarm();
+
+  expect(state().target).toBe(target);
+  expect(state().lastAttempt).toBeNull();
+  expect(state().nextPing).toBeGreaterThanOrEqual(started + 15 * 60_000);
+
+  tracker.authenticated = async () => {};
+  await tracker.alarm();
+  expect(state().lastAttempt).toBe(target);
+  expect(state().lastPing.message).toBe('Auto-ping selesai.');
 });
 
 test('refresh advances a stale alarm after the previous reset was skipped', async () => {

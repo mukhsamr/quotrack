@@ -185,12 +185,28 @@ export function normalizeUsage(usage: Usage, bank: Bank | null): Snapshot {
 
 export async function pingCodex(tokens: Tokens, model: string) {
   const response = await codexRequest('/codex/responses', tokens, {
-    model, instructions: 'Reply with OK only.', input: [
-      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'OK?' }] }
+    model, instructions: 'Reply with OK.', input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }
     ],
+    reasoning: { effort: 'none', summary: 'auto' },
     store: false, stream: true
   }, true);
-  if (!response.ok) throw new CodexError(response.status, 'Auto-ping');
+  if (!response.ok) {
+    if (response.status === 400) {
+      const data = await response.json<{
+        detail?: unknown;
+        error?: { message?: unknown; code?: unknown; param?: unknown };
+      }>().catch(() => null);
+      const diagnostic = data?.error?.message ?? data?.detail;
+      console.warn('quotrack.auto_ping.rejected', {
+        model,
+        detail: typeof diagnostic === 'string' ? diagnostic.slice(0, 300) : undefined,
+        code: typeof data?.error?.code === 'string' ? data.error.code.slice(0, 80) : undefined,
+        param: typeof data?.error?.param === 'string' ? data.error.param.slice(0, 80) : undefined
+      });
+    }
+    throw new CodexError(response.status, 'Auto-ping');
+  }
   const body = await response.text();
   if (!/^event:\s*response\.completed\s*$/m.test(body) &&
       !/^data:.*"type"\s*:\s*"response\.completed"/m.test(body)) {

@@ -477,6 +477,11 @@
                     bind:checked={() => dashboard.enabled, () => {}}
                     label="Auto-ping" size="sm" class="min-h-10 items-center! [&>button]:before:absolute [&>button]:before:-inset-y-3 [&>button]:before:inset-x-0" disabled={!!active}
                   />
+                  {#if dashboard.enabled && sessionAwaitingUse(dashboard.snapshot?.session, dashboard.snapshot?.checkedAt ?? 0)}
+                    <Button type="submit" name="action" value="test-ping" size="sm" variant="ghost" disabled={!!active}>
+                      Coba auto-ping
+                    </Button>
+                  {/if}
                 </form>
                 <Button
                   type="button" variant="ghost" tone="danger" size="sm"

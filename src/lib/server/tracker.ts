@@ -8,7 +8,7 @@ import {
 
 const minute = 60_000;
 const fallback = 15 * minute;
-const pingRequestVersion = 2;
+const pingRequestVersion = 3;
 
 function hasPingQuota(snapshot: Snapshot) {
   return !snapshot.blocked && snapshot.allowed !== false &&

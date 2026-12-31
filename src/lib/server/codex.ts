@@ -3,6 +3,7 @@ import type { QuotaWindow, Snapshot } from '../quota';
 const issuer = 'https://auth.openai.com';
 const backend = 'https://chatgpt.com/backend-api';
 const clientId = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const codexCliVersion = '0.177.1';
 
 export interface Tokens {
   access_token: string;
@@ -101,6 +102,11 @@ export function codexRequest(path: string, tokens: Tokens, body?: object, stream
     Accept: stream ? 'text/event-stream' : 'application/json'
   });
   if (path !== '/wham/usage') headers.set('OpenAI-Beta', 'codex-1');
+  if (path.startsWith('/codex/')) {
+    headers.set('originator', 'codex_cli_rs');
+    headers.set('version', codexCliVersion);
+    headers.set('User-Agent', `codex_cli_rs/${codexCliVersion}`);
+  }
   const id = tokens.account_id ?? accountId(tokens.access_token);
   if (id) headers.set('ChatGPT-Account-ID', id);
   if (body) headers.set('Content-Type', 'application/json');
@@ -184,11 +190,28 @@ export function normalizeUsage(usage: Usage, bank: Bank | null): Snapshot {
 }
 
 export async function pingCodex(tokens: Tokens, model: string) {
+  if (await sendCodexPing(tokens, model, true)) return;
+
+  const catalog = await codexRequest(`/codex/models?client_version=${codexCliVersion}`, tokens);
+  if (!catalog.ok) throw new CodexError(catalog.status, 'Daftar model Codex');
+  const data = await catalog.json<{
+    models?: { slug?: string; visibility?: string; disabled?: boolean; priority?: number }[];
+  }>();
+  const fallbackModel = data.models?.filter((entry) =>
+    entry.slug?.startsWith('gpt-') && entry.slug !== model && !entry.slug.endsWith('-review') &&
+    entry.visibility !== 'hide' && !entry.disabled
+  ).sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity))[0]?.slug;
+  if (!fallbackModel || !(await sendCodexPing(tokens, fallbackModel))) {
+    throw new CodexError(400, 'Auto-ping');
+  }
+}
+
+async function sendCodexPing(tokens: Tokens, model: string, minimalReasoning = false) {
   const response = await codexRequest('/codex/responses', tokens, {
     model, instructions: 'Reply with OK.', input: [
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }
     ],
-    reasoning: { effort: 'none', summary: 'auto' },
+    ...(minimalReasoning ? { reasoning: { effort: 'none', summary: 'auto' } } : {}),
     store: false, stream: true
   }, true);
   if (!response.ok) {
@@ -204,6 +227,7 @@ export async function pingCodex(tokens: Tokens, model: string) {
         code: typeof data?.error?.code === 'string' ? data.error.code.slice(0, 80) : undefined,
         param: typeof data?.error?.param === 'string' ? data.error.param.slice(0, 80) : undefined
       });
+      if (typeof diagnostic === 'string' && /model.*not supported/i.test(diagnostic)) return false;
     }
     throw new CodexError(response.status, 'Auto-ping');
   }
@@ -212,4 +236,6 @@ export async function pingCodex(tokens: Tokens, model: string) {
       !/^data:.*"type"\s*:\s*"response\.completed"/m.test(body)) {
     throw new Error('Codex tidak mengonfirmasi penyelesaian auto-ping.');
   }
+  console.info('quotrack.auto_ping.model_completed', { model });
+  return true;
 }

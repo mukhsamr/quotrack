@@ -1,6 +1,6 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { Tracker } from '../src/lib/server/tracker';
-import { CodexError } from '../src/lib/server/codex';
+import { CodexError, pingCodex } from '../src/lib/server/codex';
 
 function resetAlarm(session, quota = {}, stored = {}) {
   const target = Date.now() - 1000;
@@ -22,6 +22,27 @@ function resetAlarm(session, quota = {}, stored = {}) {
   tracker.authenticated = async () => { sends.push('ping'); };
   return { tracker, target, nextPing, nextReset, writes, sends, state: () => state };
 }
+
+test('an unsupported model falls back to a visible model from the account catalog', async () => {
+  const fetchMock = spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({
+      detail: "The 'gpt-5.6-terra' model is not supported when using Codex with a ChatGPT account."
+    }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ models: [
+      { slug: 'gpt-hidden', visibility: 'hide', priority: 0 },
+      { slug: 'gpt-5.6-terra', priority: 1 },
+      { slug: 'gpt-available', priority: 2 }
+    ] }))
+    .mockResolvedValueOnce(new Response('event: response.completed\n\n'));
+  try {
+    await pingCodex({ access_token: 'test' }, 'gpt-5.6-terra');
+    expect(fetchMock.mock.calls).toHaveLength(3);
+    expect(fetchMock.mock.calls[1][0]).toContain('/codex/models?client_version=');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body).model).toBe('gpt-available');
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
 
 test('refresh keeps a pending alarm and an unused new window still gets pinged', async () => {
   const { tracker, target, nextPing, nextReset, writes, sends, state } = resetAlarm({ used: 0 });

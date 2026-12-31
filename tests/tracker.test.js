@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test';
 import { Tracker } from '../src/lib/server/tracker';
 
-function resetAlarm(session, quota = {}) {
+function resetAlarm(session, quota = {}, stored = {}) {
   const target = Date.now() - 1000;
   const nextPing = target + 5000;
   const nextReset = target + 5 * 60 * 60_000;
-  let state = { enabled: true, sealed: {}, target, nextPing, lastAttempt: null };
-  let alarm = nextPing;
+  let state = { enabled: true, sealed: {}, target, nextPing, lastAttempt: null, ...stored };
+  let alarm = state.nextPing;
   const writes = [];
   const tracker = new Tracker({
     storage: {
@@ -58,4 +58,23 @@ test('a blocked unused window keeps the reset pending for retry', async () => {
   expect(state().lastAttempt).toBeNull();
   expect(state().target).toBe(target);
   expect(state().nextPing).toBeGreaterThanOrEqual(started + 15 * 60_000);
+});
+
+test('refresh advances a stale alarm after the previous reset was skipped', async () => {
+  const checkedAt = Date.now();
+  const resetAt = checkedAt + 5 * 60 * 60_000;
+  const { tracker, writes, state } = resetAlarm({ used: 0, resetAt }, { checkedAt }, {
+    target: resetAt,
+    nextPing: resetAt + 5000,
+    lastAttempt: checkedAt - 60_000,
+    lastPing: { time: checkedAt - 59_000, message: 'Sesi baru sudah aktif.' }
+  });
+  const refresh = () => tracker.fetch(new Request('https://tracker.internal/action', {
+    method: 'POST', body: JSON.stringify({ action: 'refresh' })
+  }));
+  await refresh();
+  const nextPing = state().nextPing;
+  expect(nextPing).toBeLessThan(checkedAt + 5000);
+  await refresh();
+  expect(writes).toEqual([nextPing]);
 });

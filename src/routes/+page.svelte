@@ -21,6 +21,7 @@
   import type { SubmitFunction } from '@sveltejs/kit';
   import type { ActionData, PageData } from './$types';
   import type { AccountDashboard, QuotaWindow } from '../lib/quota';
+  import { sessionAwaitingUse } from '../lib/quota';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
   let refreshResult = $state.raw<{ source: PageData; accounts: AccountDashboard[]; error: string | null } | null>(null);
@@ -207,7 +208,7 @@
   {[days > 0 && `${days} hari`, hours > 0 && `${hours} jam`, remainder > 0 && `${remainder} menit`].filter(Boolean).join(' ') || '0 menit'}
 {/snippet}
 
-{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleMinutes?: number, loading = false)}
+{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleMinutes?: number, loading = false, awaitingUse = false)}
   {const available = $derived(window ? Math.min(100, Math.max(0, 100 - window.used)) : null)}
   {const tone = $derived(available === null || available > 50 ? 'brand' : available > 20 ? 'warning' : 'danger')}
   <div class="grid grid-rows-[1fr_auto] border border-hairline bg-bg-alt" aria-busy={loading}>
@@ -247,6 +248,8 @@
         <Skeleton width="7rem" />
       {:else if sampleMinutes !== undefined}
         {@render resetDuration(sampleMinutes)}
+      {:else if awaitingUse}
+        Sesi belum dimulai
       {:else if window?.resetAt}
         {const minutes = $derived(Math.max(0, Math.ceil((window.resetAt - now) / 60_000)))}
         <time datetime={new Date(window.resetAt).toISOString()}>{@render resetDuration(minutes)}</time>
@@ -439,7 +442,8 @@
 
             <div class="grid grid-cols-2 gap-2 sm:gap-3">
               {@render quota('1 pekan', dashboard.snapshot?.weekly, undefined, refreshing)}
-              {@render quota('5 jam', dashboard.snapshot?.session, undefined, refreshing)}
+              {@render quota('5 jam', dashboard.snapshot?.session, undefined, refreshing,
+                sessionAwaitingUse(dashboard.snapshot?.session, dashboard.snapshot?.checkedAt ?? 0))}
             </div>
 
             <section class="mt-6 space-y-2">

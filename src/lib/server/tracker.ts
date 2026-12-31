@@ -1,4 +1,5 @@
 import type { Dashboard, Snapshot } from '../quota';
+import { sessionAwaitingUse } from '../quota';
 import { isNewAccountId } from './browser-login';
 import {
   CodexError, browserAuthorization, codexRequest, exchangeBrowserCode, normalizeUsage, pingCodex, refreshTokens, tokenAvatar, tokenEmail,
@@ -139,6 +140,18 @@ export class Tracker {
   }
 
   private async schedule(state: State, preservePending = false) {
+    const snapshot = state.snapshot;
+    if (state.enabled && state.sealed && !state.testPing && snapshot &&
+        state.lastPing?.message === 'Sesi baru sudah aktif.' &&
+        sessionAwaitingUse(snapshot.session, snapshot.checkedAt)) {
+      const now = Date.now();
+      state.target = Math.max(now, (state.lastAttempt ?? 0) + 1);
+      state.nextPing = state.target + 1000;
+      state.lastPing = { time: now, message: 'Auto-ping dijadwalkan ulang.' };
+      await this.ctx.storage.setAlarm(state.nextPing);
+      await this.save(state);
+      return;
+    }
     if (preservePending && state.enabled && state.sealed) {
       const reset = state.snapshot?.session?.resetAt ?? 0;
       const target = state.target ?? 0;

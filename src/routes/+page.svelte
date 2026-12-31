@@ -1,6 +1,6 @@
 <script lang="ts">
   import {
-    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, Field, Input, MobileList, Modal, Progress, Switch, ThemeToggle, Tooltip,
+    Alert, Avatar, Badge, Button, Card, Checkbox, ConfirmDialog, Field, Input, MobileList, Modal, Progress, Skeleton, Switch, ThemeToggle,
     applyTheme, storedTheme
   } from '@nqmcreative/ui-matte';
   import logo from '$lib/assets/favicon.svg';
@@ -17,15 +17,17 @@
   import Wallet from '@lucide/svelte/icons/wallet';
   import { onMount } from 'svelte';
   import { fromAction } from 'svelte/attachments';
-  import { enhance } from '$app/forms';
-  import { invalidateAll } from '$app/navigation';
+  import { deserialize, enhance } from '$app/forms';
   import type { SubmitFunction } from '@sveltejs/kit';
   import type { ActionData, PageData } from './$types';
-  import type { QuotaWindow } from '../lib/quota';
+  import type { AccountDashboard, QuotaWindow } from '../lib/quota';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
-  let accounts = $derived(data.accounts);
+  let refreshResult = $state.raw<{ source: PageData; accounts: AccountDashboard[]; error: string | null } | null>(null);
+  let accounts = $derived(refreshResult?.source === data ? refreshResult.accounts : data.accounts);
+  let refreshError = $derived(refreshResult?.source === data ? refreshResult.error : null);
   let active = $state<string | null>(null);
+  let refreshing = $derived(active === 'refresh');
   const pageOpenedAt = Date.now();
   let now = $state(pageOpenedAt);
   let confirmation = $state<{ action: 'logout' } | { action: 'disconnect'; id: string; label: string } | null>(null);
@@ -40,24 +42,39 @@
 
   onMount(() => { applyTheme(storedTheme()); });
 
+  async function refreshAccounts(signal?: AbortSignal) {
+    if (active || !accounts?.length) return;
+    const source = data;
+    const previous = accounts;
+    active = 'refresh';
+    try {
+      const response = await fetch('?/refresh', {
+        method: 'POST',
+        headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
+        body: new URLSearchParams(),
+        signal,
+        redirect: 'error'
+      });
+      const result = deserialize<{ accounts: AccountDashboard[]; error: string | null }, { error: string }>(await response.text());
+      if (result.type === 'success' && result.data) {
+        refreshResult = { source, ...result.data };
+      } else if (result.type === 'failure' && result.data) {
+        refreshResult = { source, accounts: previous, error: result.data.error };
+      } else {
+        throw new Error('Pembaruan kuota gagal.');
+      }
+    } catch {
+      if (!signal?.aborted) refreshResult = { source, accounts: previous, error: 'Kuota gagal diperbarui. Coba lagi.' };
+    } finally {
+      active = null;
+    }
+  }
+
   onMount(() => {
     const controller = new AbortController();
-    const timer = setInterval(async () => {
-      if (document.hidden || active || connectOpen || confirmationOpen || data.pendingOAuth || !accounts?.length) return;
-
-      active = 'auto-refresh';
-      try {
-        await Promise.allSettled(accounts.map(({ id }) => fetch('?/tracker', {
-          method: 'POST',
-          headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
-          body: new URLSearchParams({ account: id, action: 'refresh' }),
-          signal: controller.signal
-        })));
-        if (!controller.signal.aborted) await invalidateAll();
-      } catch {
-        // Keep the current dashboard visible and retry on the next interval.
-      } finally {
-        active = null;
+    const timer = setInterval(() => {
+      if (!document.hidden && !connectOpen && !confirmationOpen && !data.pendingOAuth) {
+        void refreshAccounts(controller.signal);
       }
     }, 30_000);
 
@@ -190,10 +207,10 @@
   {[days > 0 && `${days} hari`, hours > 0 && `${hours} jam`, remainder > 0 && `${remainder} menit`].filter(Boolean).join(' ') || '0 menit'}
 {/snippet}
 
-{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleMinutes?: number)}
+{#snippet quota(label: '5 jam' | '1 pekan', window: QuotaWindow | null | undefined, sampleMinutes?: number, loading = false)}
   {const available = $derived(window ? Math.min(100, Math.max(0, 100 - window.used)) : null)}
   {const tone = $derived(available === null || available > 50 ? 'brand' : available > 20 ? 'warning' : 'danger')}
-  <div class="grid grid-rows-[1fr_auto] border border-hairline bg-bg-alt">
+  <div class="grid grid-rows-[1fr_auto] border border-hairline bg-bg-alt" aria-busy={loading}>
     <div class="relative isolate grid content-start gap-3 overflow-hidden p-3 sm:p-4">
       {#if label === '5 jam'}
         <Clock size={104} strokeWidth={1.5} class="pointer-events-none absolute -top-7 -right-6 -z-10 text-text-muted/15" aria-hidden="true" />
@@ -203,6 +220,9 @@
     <h3 class="text-sm font-normal text-text-secondary">
       {label}
     </h3>
+    {#if loading}
+      <div class="flex min-h-9 items-center"><Skeleton width="5rem" height="1.5rem" /></div>
+    {:else}
     <p class="flex min-h-9 flex-wrap items-baseline gap-x-2">
       {#if available !== null}
         <span class={['font-heading text-2xl leading-none font-semibold tracking-tight tabular-nums sm:text-3xl', { 'text-danger': tone === 'danger', 'text-warning': tone === 'warning' }]}>
@@ -213,14 +233,19 @@
         <span class="text-sm leading-tight font-medium text-text-muted">Belum tersedia</span>
       {/if}
     </p>
-    {#if window}
+    {/if}
+    {#if loading}
+      <Skeleton height="0.5rem" />
+    {:else if window}
       <Progress value={available ?? 0} {tone} size="md" label={'Sisa kuota ' + label} class="[&>div:first-child]:sr-only" />
     {:else}
       <div class="h-2 bg-bg-inset" aria-hidden="true"></div>
     {/if}
     </div>
     <footer class="border-t border-hairline px-3 py-2 text-xs font-medium text-text-secondary tabular-nums sm:px-4" aria-label="Waktu tersisa sampai reset">
-      {#if sampleMinutes !== undefined}
+      {#if loading}
+        <Skeleton width="7rem" />
+      {:else if sampleMinutes !== undefined}
         {@render resetDuration(sampleMinutes)}
       {:else if window?.resetAt}
         {const minutes = $derived(Math.max(0, Math.ceil((window.resetAt - now) / 60_000)))}
@@ -298,18 +323,24 @@
       <h1 class="text-3xl leading-tight sm:text-4xl">Kuota Codex</h1>
       <p class="text-sm text-text-muted">{accounts.length ? accounts.length + ' akun terhubung' : 'Contoh akun Codex'}</p>
     </div>
-    {#if data.oauthReady}
-      <div>
+    <div class="flex flex-wrap gap-2">
+      {#if accounts.length}
+          <Button type="button" size="lg" variant="soft" tone="neutral" iconOnly aria-label="Perbarui semua kuota" title="Perbarui semua kuota" loading={refreshing} disabled={!!active} onclick={() => refreshAccounts()}>
+            {#snippet icon()}<RefreshCw />{/snippet}
+          </Button>
+      {/if}
+      {#if data.oauthReady}
         <Button type="button" size="lg" class="font-medium!" aria-haspopup="dialog" onclick={() => { connectOpen = true; }}>
           {#snippet icon()}<Plus />{/snippet}
           Tambah akun
         </Button>
-      </div>
-    {/if}
+      {/if}
+    </div>
   </div>
   {/if}
 
   {#if form?.error}<Alert class="mb-6" tone="danger">{form.error}</Alert>{/if}
+  {#if refreshError}<Alert class="mb-6" tone="danger" role="status">{refreshError}</Alert>{/if}
 
   {#if !data.oauthReady}
     <Alert class="mb-6" tone="warning">Callback browser Codex belum dikonfigurasi pada Worker ini.</Alert>
@@ -398,25 +429,17 @@
                       <h2 class="text-lg leading-tight font-medium wrap-anywhere">{dashboard.label}</h2>
                       {#if dashboard.snapshot?.plan}<Badge tone="neutral">{dashboard.snapshot.plan}</Badge>{/if}
                     </div>
-                    <p class="text-xs text-text-secondary wrap-anywhere">{dashboard.email ?? 'Email belum tersedia'}</p>
+                    <p class="text-xs text-text-secondary wrap-anywhere" title={dashboard.snapshot?.checkedAt ? 'Terakhir diperbarui ' + dateTime(dashboard.snapshot.checkedAt) : 'Belum ada pembacaan kuota'}>{dashboard.email ?? 'Email belum tersedia'}</p>
                   </div>
                 </div>
-                <form method="POST" action="?/tracker" {@attach fromAction(enhance, () => submit)}>
-                  <input type="hidden" name="account" value={dashboard.id} />
-                  <Tooltip placement="bottom" content={dashboard.snapshot?.checkedAt ? 'Terakhir diperbarui ' + dateTime(dashboard.snapshot.checkedAt) : 'Belum ada pembacaan kuota'}>
-                  <Button type="submit" name="action" value="refresh" variant="soft" tone="neutral" size="md" class="w-10 px-0! bg-bg-inset! text-text-secondary! hover:bg-hairline!" aria-label="Perbarui kuota" loading={active === dashboard.id + ':refresh'} disabled={!!active}>
-                    {#snippet icon()}<RefreshCw />{/snippet}
-                  </Button>
-                  </Tooltip>
-                </form>
               </div>
             {/snippet}
 
             {#if dashboard.notice}<Alert class="mb-4" tone="info" role="status">{dashboard.notice}</Alert>{/if}
 
             <div class="grid grid-cols-2 gap-2 sm:gap-3">
-              {@render quota('1 pekan', dashboard.snapshot?.weekly)}
-              {@render quota('5 jam', dashboard.snapshot?.session)}
+              {@render quota('1 pekan', dashboard.snapshot?.weekly, undefined, refreshing)}
+              {@render quota('5 jam', dashboard.snapshot?.session, undefined, refreshing)}
             </div>
 
             <section class="mt-6 space-y-2">

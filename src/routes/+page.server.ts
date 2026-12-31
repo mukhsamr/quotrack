@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
+import type { Dashboard } from '../lib/quota';
 import {
   browserClient, completeOAuth, isNewAccountId, legacyAccount, loadAccounts, manualOAuthCookie,
   oauthAttempt, oauthCookie, parseManualCallback, tracker, updateAccountIndex
@@ -121,6 +122,27 @@ export const actions = {
     cookies.delete(manualOAuthCookie, { path: '/' });
     if (failure) return fail(400, { error: failure });
     redirect(303, '/');
+  },
+  refresh: async ({ platform, cookies }) => {
+    const env = platform?.env;
+    if (!configured(env) || !valid(env.DASHBOARD_SECRET, cookies.get(cookieName))) {
+      return fail(401, { error: 'Buka dashboard kembali untuk melanjutkan.' });
+    }
+    const accounts = await loadAccounts(env);
+    const results = await Promise.allSettled(accounts.map(async (account) => {
+      const response = await tracker(env, account.id).fetch('https://tracker.internal/action', {
+        method: 'POST', body: JSON.stringify({ action: 'refresh' })
+      });
+      if (!response.ok) throw new Error('Pembaruan akun gagal.');
+      const dashboard = await response.json<Dashboard>();
+      return { ...account, ...dashboard };
+    }));
+    const failed = results.filter((result) => result.status === 'rejected' || result.value.notice).length;
+    console.info('quotrack.dashboard.refresh', { accounts: accounts.length, failed });
+    return {
+      accounts: results.map((result, index) => result.status === 'fulfilled' ? result.value : accounts[index]),
+      error: failed ? `Kuota gagal diperbarui untuk ${failed} dari ${accounts.length} akun.` : null
+    };
   },
   tracker: async ({ platform, cookies, request }) => {
     const env = platform?.env;

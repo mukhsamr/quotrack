@@ -7,6 +7,12 @@ import {
 
 const minute = 60_000;
 const fallback = 15 * minute;
+
+function hasPingQuota(snapshot: Snapshot) {
+  return !snapshot.blocked && snapshot.allowed !== false &&
+    (snapshot.session?.used ?? 0) < 100 && (snapshot.weekly?.used ?? 0) < 100;
+}
+
 type State = Omit<Dashboard, 'connected'> & {
   label?: string;
   testPing?: boolean;
@@ -132,7 +138,23 @@ export class Tracker {
     });
   }
 
-  private async schedule(state: State) {
+  private async schedule(state: State, preservePending = false) {
+    if (preservePending && state.enabled && state.sealed) {
+      const reset = state.snapshot?.session?.resetAt ?? 0;
+      const target = state.target ?? 0;
+      const pendingTarget = target > (state.lastAttempt ?? 0);
+      if ((state.testPing || pendingTarget || reset <= Date.now() || reset <= (state.lastAttempt ?? 0)) &&
+          await this.ctx.storage.getAlarm() !== null) {
+        await this.save(state);
+        return;
+      }
+      if (pendingTarget && !state.testPing) {
+        state.nextPing = Math.max(Date.now() + 1000, state.nextPing ?? target + 5000);
+        await this.ctx.storage.setAlarm(state.nextPing);
+        await this.save(state);
+        return;
+      }
+    }
     if (state.enabled && state.testPing) {
       await this.ctx.storage.setAlarm(Date.now() + 3000);
       await this.save(state);
@@ -280,7 +302,7 @@ export class Tracker {
           ? error.message : message(error);
       }
       state.notice = failure;
-      await this.schedule(state);
+      await this.schedule(state, action === 'refresh');
       return Response.json(this.view(state));
     });
   }
@@ -295,8 +317,7 @@ export class Tracker {
         try {
           const quota = await this.readUsage(state);
           state.snapshot = quota;
-          if (quota.blocked || quota.allowed === false || !quota.session || quota.session.used >= 100 ||
-              (quota.weekly?.used ?? 0) >= 100) {
+          if (!quota.session || !hasPingQuota(quota)) {
             state.notice = 'Uji auto-ping dilewati karena kuota belum tersedia.';
           } else {
             await this.authenticated(state, (tokens) => pingCodex(tokens, this.env.CODEX_PING_MODEL));
@@ -310,25 +331,29 @@ export class Tracker {
         return;
       }
       const target = state.target;
+      console.info('quotrack.auto_ping.alarm', { target });
       try {
         state.snapshot = await this.readUsage(state);
         state.notice = null;
         if (target && Date.now() >= target && target > (state.lastAttempt ?? 0)) {
           const current = state.snapshot;
-          const alreadyStarted = (current.session?.resetAt ?? 0) > target;
-          const allowed = !current.blocked && current.allowed !== false && (current.weekly?.used ?? 0) < 100 &&
-            (current.session?.used ?? 0) < 100;
-          if (alreadyStarted || allowed) {
+          const session = current.session;
+          // Codex can report a later reset with zero usage before any request starts the session.
+          const alreadyStarted = !!session && session.used > 0 && (session.resetAt ?? 0) > target;
+          if (alreadyStarted || hasPingQuota(current)) {
+            console.info('quotrack.auto_ping.decision', { target, outcome: alreadyStarted ? 'session_active' : 'sending' });
             state.lastAttempt = target;
             state.lastPing = { time: Date.now(), message: alreadyStarted ? 'Sesi baru sudah aktif.' : 'Permintaan dikirim ke Codex.' };
             await this.save(state);
             if (!alreadyStarted) {
               await this.authenticated(state, (tokens) => pingCodex(tokens, this.env.CODEX_PING_MODEL));
+              console.info('quotrack.auto_ping.completed', { target });
               state.lastPing = { time: Date.now(), message: 'Auto-ping selesai.' };
               await this.save(state);
               state.snapshot = await this.readUsage(state);
             }
           } else {
+            console.info('quotrack.auto_ping.deferred', { target });
             state.lastPing = { time: Date.now(), message: 'Ditunda karena kuota belum tersedia.' };
             state.nextPing = Date.now() + fallback;
             await this.ctx.storage.setAlarm(state.nextPing);
@@ -337,6 +362,7 @@ export class Tracker {
           }
         }
       } catch (error) {
+        console.warn('quotrack.auto_ping.failed', { target, status: error instanceof CodexError ? error.status : undefined });
         state.notice = error instanceof Error && error.message.startsWith('Sesi Codex') ? error.message : message(error);
         if (target && state.lastAttempt === target && state.lastPing?.message === 'Permintaan dikirim ke Codex.') {
           state.lastPing = { time: Date.now(), message: state.notice };

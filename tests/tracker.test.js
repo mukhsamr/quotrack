@@ -1,0 +1,61 @@
+import { expect, test } from 'bun:test';
+import { Tracker } from '../src/lib/server/tracker';
+
+function resetAlarm(session, quota = {}) {
+  const target = Date.now() - 1000;
+  const nextPing = target + 5000;
+  const nextReset = target + 5 * 60 * 60_000;
+  let state = { enabled: true, sealed: {}, target, nextPing, lastAttempt: null };
+  let alarm = nextPing;
+  const writes = [];
+  const tracker = new Tracker({
+    storage: {
+      get: async () => structuredClone(state),
+      put: async (_, value) => { state = structuredClone(value); },
+      getAlarm: async () => alarm,
+      setAlarm: async (time) => { alarm = time; writes.push(time); }
+    }
+  }, {});
+  tracker.readUsage = async () => ({ ...quota, session: session && { resetAt: nextReset, ...session } });
+  const sends = [];
+  tracker.authenticated = async () => { sends.push('ping'); };
+  return { tracker, target, nextPing, nextReset, writes, sends, state: () => state };
+}
+
+test('refresh keeps a pending alarm and an unused new window still gets pinged', async () => {
+  const { tracker, target, nextPing, nextReset, writes, sends, state } = resetAlarm({ used: 0 });
+  const response = await tracker.fetch(new Request('https://tracker.internal/action', {
+    method: 'POST', body: JSON.stringify({ action: 'refresh' })
+  }));
+
+  expect(response.ok).toBe(true);
+  expect(state().snapshot.session.resetAt).toBe(nextReset);
+  expect(state().target).toBe(target);
+  expect(state().nextPing).toBe(nextPing);
+  expect(writes).toEqual([]);
+
+  await tracker.alarm();
+  await tracker.alarm();
+  expect(sends).toHaveLength(1);
+  expect(state().lastPing.message).toBe('Auto-ping selesai.');
+  expect(state().lastAttempt).toBe(target);
+  expect(state().target).toBe(nextReset);
+});
+
+test('a newer window with usage is already active', async () => {
+  const { tracker, target, nextReset, writes, sends, state } = resetAlarm({ used: 2 });
+  await tracker.alarm();
+  expect(sends).toHaveLength(0);
+  expect(state().lastAttempt).toBe(target);
+  expect(writes).toEqual([nextReset + 5000]);
+});
+
+test('a blocked unused window keeps the reset pending for retry', async () => {
+  const { tracker, target, sends, state } = resetAlarm({ used: 0 }, { blocked: true });
+  const started = Date.now();
+  await tracker.alarm();
+  expect(sends).toHaveLength(0);
+  expect(state().lastAttempt).toBeNull();
+  expect(state().target).toBe(target);
+  expect(state().nextPing).toBeGreaterThanOrEqual(started + 15 * 60_000);
+});

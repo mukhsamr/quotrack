@@ -44,6 +44,35 @@ test('an unsupported model falls back to a visible model from the account catalo
   }
 });
 
+test('the default Astra ping uses the same request as a successful fallback', async () => {
+  const fetchMock = spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('event: response.completed\n\n'));
+  try {
+    await pingCodex({ access_token: 'test' }, 'gpt-6.3-astra');
+    expect(fetchMock.mock.calls).toHaveLength(1);
+    const request = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(request.model).toBe('gpt-6.3-astra');
+    expect(request.reasoning).toBeUndefined();
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+test('refresh schedules a ping immediately for an unused session with a rolling reset', async () => {
+  const checkedAt = Date.now();
+  const resetAt = checkedAt + 5 * 60 * 60_000;
+  const { tracker, state, sends } = resetAlarm({ used: 0, resetAt }, { checkedAt }, {
+    target: resetAt,
+    nextPing: resetAt + 5000
+  });
+  await tracker.fetch(new Request('https://tracker.internal/action', {
+    method: 'POST', body: JSON.stringify({ action: 'refresh' })
+  }));
+  expect(state().nextPing).toBeLessThan(Date.now() + 5000);
+  await tracker.alarm();
+  expect(sends).toHaveLength(1);
+});
+
 test('refresh keeps a pending alarm and an unused new window still gets pinged', async () => {
   const { tracker, target, nextPing, nextReset, writes, sends, state } = resetAlarm({ used: 0 });
   const response = await tracker.fetch(new Request('https://tracker.internal/action', {

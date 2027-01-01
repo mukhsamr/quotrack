@@ -190,7 +190,7 @@ export function normalizeUsage(usage: Usage, bank: Bank | null): Snapshot {
 }
 
 export async function pingCodex(tokens: Tokens, model: string) {
-  if (await sendCodexPing(tokens, model, true)) return;
+  if (await sendCodexPing(tokens, model)) return;
 
   const catalog = await codexRequest(`/codex/models?client_version=${codexCliVersion}`, tokens);
   if (!catalog.ok) throw new CodexError(catalog.status, 'Daftar model Codex');
@@ -206,12 +206,11 @@ export async function pingCodex(tokens: Tokens, model: string) {
   }
 }
 
-async function sendCodexPing(tokens: Tokens, model: string, minimalReasoning = false) {
+async function sendCodexPing(tokens: Tokens, model: string) {
   const response = await codexRequest('/codex/responses', tokens, {
     model, instructions: 'Reply with OK.', input: [
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] }
     ],
-    ...(minimalReasoning ? { reasoning: { effort: 'none', summary: 'auto' } } : {}),
     store: false, stream: true
   }, true);
   if (!response.ok) {
@@ -227,7 +226,8 @@ async function sendCodexPing(tokens: Tokens, model: string, minimalReasoning = f
         code: typeof data?.error?.code === 'string' ? data.error.code.slice(0, 80) : undefined,
         param: typeof data?.error?.param === 'string' ? data.error.param.slice(0, 80) : undefined
       });
-      if (typeof diagnostic === 'string' && /model.*not supported/i.test(diagnostic)) return false;
+      if (data?.error?.code === 'model_not_found' ||
+          (typeof diagnostic === 'string' && /model.*not supported/i.test(diagnostic))) return false;
     }
     throw new CodexError(response.status, 'Auto-ping');
   }

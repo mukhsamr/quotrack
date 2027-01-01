@@ -143,12 +143,15 @@ export class Tracker {
 
   private async schedule(state: State, preservePending = false) {
     const snapshot = state.snapshot;
-    const rejectedOldRequest = state.lastPing?.message === 'Auto-ping gagal (HTTP 400).' &&
-      state.rejectedPingRequest !== this.pingRequestId();
+    const rejectedCurrentRequest = state.lastPing?.message === 'Auto-ping gagal (HTTP 400).' &&
+      state.rejectedPingRequest === this.pingRequestId();
+    const pendingTarget = (state.target ?? 0) > (state.lastAttempt ?? 0);
+    const now = Date.now();
     if (state.enabled && state.sealed && !state.testPing && snapshot &&
-        (state.lastPing?.message === 'Sesi baru sudah aktif.' || rejectedOldRequest) &&
+        !rejectedCurrentRequest && state.lastPing?.message !== 'Auto-ping selesai.' &&
+        (!pendingTarget || (state.target ?? 0) > now) &&
+        hasPingQuota(snapshot) &&
         sessionAwaitingUse(snapshot.session, snapshot.checkedAt)) {
-      const now = Date.now();
       state.target = Math.max(now, (state.lastAttempt ?? 0) + 1);
       state.nextPing = state.target + 1000;
       state.lastPing = { time: now, message: 'Auto-ping dijadwalkan ulang.' };
@@ -159,7 +162,6 @@ export class Tracker {
     if (preservePending && state.enabled && state.sealed) {
       const reset = state.snapshot?.session?.resetAt ?? 0;
       const target = state.target ?? 0;
-      const pendingTarget = target > (state.lastAttempt ?? 0);
       if ((state.testPing || pendingTarget || reset <= Date.now() || reset <= (state.lastAttempt ?? 0)) &&
           await this.ctx.storage.getAlarm() !== null) {
         await this.save(state);

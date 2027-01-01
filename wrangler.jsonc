@@ -5,6 +5,7 @@
   "compatibility_date": "2026-12-20",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "redact_query_string": true, "logs": { "enabled": true } },
+  "triggers": { "crons": ["* * * * *"] },
   "assets": { "directory": ".svelte-kit/cloudflare", "binding": "ASSETS" },
   "durable_objects": { "bindings": [{ "name": "TRACKER", "class_name": "Tracker" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Tracker"] }],

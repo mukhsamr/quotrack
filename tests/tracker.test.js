@@ -73,6 +73,21 @@ test('refresh schedules a ping immediately for an unused session with a rolling 
   expect(sends).toHaveLength(1);
 });
 
+test('alarm recovery rearms an idle account once for a new ping configuration', async () => {
+  const checkedAt = Date.now();
+  const resetAt = checkedAt + 5 * 60 * 60_000;
+  const { tracker, state, writes } = resetAlarm({ used: 0, resetAt }, { checkedAt }, {
+    target: resetAt,
+    nextPing: resetAt + 5000,
+    scheduledPingRequest: 'old-model:3'
+  });
+  const ensureAlarm = () => tracker.fetch(new Request('https://tracker.internal/ensure-alarm', { method: 'POST' }));
+  expect((await ensureAlarm()).status).toBe(200);
+  expect(state().nextPing).toBeLessThan(Date.now() + 5000);
+  expect((await ensureAlarm()).status).toBe(204);
+  expect(writes).toHaveLength(1);
+});
+
 test('refresh keeps a pending alarm and an unused new window still gets pinged', async () => {
   const { tracker, target, nextPing, nextReset, writes, sends, state } = resetAlarm({ used: 0 });
   const response = await tracker.fetch(new Request('https://tracker.internal/action', {

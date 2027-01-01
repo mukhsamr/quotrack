@@ -23,7 +23,7 @@ type State = Omit<Dashboard, 'connected'> & {
   target: number | null;
   lastAttempt: number | null;
   rejectedPingRequest?: string;
-
+  scheduledPingRequest?: string;
 };
 
 const initial = (): State => ({
@@ -225,6 +225,22 @@ export class Tracker {
         return new Response(null, { status: 204 });
       }
       const state = await this.load();
+      if (path === '/ensure-alarm' && request.method === 'POST') {
+        if (!state.enabled || !state.sealed) return new Response(null, { status: 204 });
+        const requestId = this.pingRequestId();
+        if (state.scheduledPingRequest === requestId && await this.ctx.storage.getAlarm() !== null) {
+          return new Response(null, { status: 204 });
+        }
+        try {
+          state.snapshot = await this.readUsage(state);
+        } catch (error) {
+          if (!state.enabled) await this.schedule(state);
+          throw error;
+        }
+        state.scheduledPingRequest = requestId;
+        await this.schedule(state, true);
+        return new Response(null, { status: 200 });
+      }
       if (path === '/oauth-pending' && request.method === 'GET') {
         const grant = state.oauth;
         if (!grant || grant.state !== request.headers.get('X-Quotrack-OAuth-State') || grant.expiresAt <= Date.now()) {

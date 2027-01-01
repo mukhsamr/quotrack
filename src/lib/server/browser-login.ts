@@ -19,10 +19,14 @@ export async function updateAccountIndex(env: Env, id: string, method: 'PUT' | '
   if (!response.ok) throw new Error('Daftar akun Codex gagal diperbarui.');
 }
 
-export async function loadAccounts(env: Env): Promise<AccountDashboard[]> {
+export async function accountIds(env: Env): Promise<string[]> {
   const response = await tracker(env, 'accounts').fetch('https://tracker.internal/accounts');
   if (!response.ok) throw new Error('Daftar akun Codex gagal dibaca.');
-  const ids = [legacyAccount, ...await response.json<string[]>()];
+  return [legacyAccount, ...await response.json<string[]>()];
+}
+
+export async function loadAccounts(env: Env): Promise<AccountDashboard[]> {
+  const ids = await accountIds(env);
   const states = await Promise.all(ids.map(async (id) => {
     const response = await tracker(env, id).fetch('https://tracker.internal/state');
     if (!response.ok) throw new Error('Status akun Codex gagal dibaca.');
